@@ -4,7 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
     <title>Inventory Pro 2025</title>
-
     <link rel="icon" href="data:image/x-icon;base64,">
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
@@ -20,6 +19,63 @@
             <p class="text-indigo-200 font-medium text-sm animate-pulse tracking-wide">กำลังเตรียมระบบ...</p>
         </div>
     </div>
+
+<div id="login-screen" class="fixed inset-0 z-[115] bg-[#020617] flex items-center justify-center p-4 hidden overflow-hidden">
+        <div class="absolute -top-32 -left-32 w-96 h-96 bg-indigo-600/25 rounded-full blur-[120px] pointer-events-none"></div>
+        <div class="absolute -bottom-32 -right-32 w-96 h-96 bg-blue-500/20 rounded-full blur-[120px] pointer-events-none"></div>
+        <div class="absolute inset-0 bg-[radial-gradient(rgba(255,255,255,0.04)_1px,transparent_1px)] [background-size:24px_24px] pointer-events-none"></div>
+
+        <div class="relative w-full max-w-[400px] bg-slate-900/75 backdrop-blur-2xl border border-white/10 rounded-3xl shadow-[0_25px_70px_-15px_rgba(0,0,0,0.8)] p-7 md:p-9 overflow-hidden">
+            <div class="absolute top-0 inset-x-0 h-px bg-gradient-to-r from-transparent via-indigo-400/60 to-transparent"></div>
+
+            <div class="text-center mb-8">
+                <div class="w-16 h-16 rounded-2xl bg-gradient-to-br from-indigo-500 to-blue-600 text-white flex items-center justify-center mx-auto mb-4 shadow-[0_10px_30px_-5px_rgba(99,102,241,0.6)] ring-1 ring-white/20">
+                    <i class="fa-solid fa-cube text-3xl"></i>
+                </div>
+                <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-400/20 text-indigo-300 text-[11px] font-semibold tracking-wider uppercase mb-2">
+                    <span class="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse"></span> Stock Pro System
+                </span>
+                <h2 class="text-2xl font-bold text-white tracking-wide">บ้านนา ค้าของเก่า</h2>
+                <p class="text-xs text-slate-400 mt-1">กรุณาเข้าสู่ระบบเพื่อจัดการสต็อกและใบเสร็จ</p>
+            </div>
+
+            <form onsubmit="app.handleLogin(event)" class="space-y-4">
+                <div>
+                    <label class="text-xs font-semibold text-slate-300 block mb-1.5 ml-1">ชื่อผู้ใช้</label>
+                    <div class="relative group">
+                        <i class="fa-solid fa-user absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 group-focus-within:text-indigo-400 transition-colors text-sm"></i>
+                        <input type="text" id="login-user" required autocomplete="username" placeholder="เช่น admin"
+                            class="w-full pl-11 pr-4 py-3 rounded-xl bg-slate-950/60 border border-slate-700/80 text-white placeholder-slate-500 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/30 outline-none text-sm transition-all">
+                    </div>
+                </div>
+
+                <div>
+                    <label class="text-xs font-semibold text-slate-300 block mb-1.5 ml-1">รหัสผ่าน</label>
+                    <div class="relative group">
+                        <i class="fa-solid fa-lock absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 group-focus-within:text-indigo-400 transition-colors text-sm"></i>
+                        <input type="password" id="login-pass" required autocomplete="current-password" placeholder="กรอกรหัสผ่าน"
+                            class="w-full pl-11 pr-11 py-3 rounded-xl bg-slate-950/60 border border-slate-700/80 text-white placeholder-slate-500 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/30 outline-none text-sm transition-all">
+                        <button type="button" onclick="const p=document.getElementById('login-pass'); const i=this.querySelector('i'); p.type=p.type==='password'?'text':'password'; i.classList.toggle('fa-eye'); i.classList.toggle('fa-eye-slash');"
+                            class="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 transition p-1" tabindex="-1">
+                            <i class="fa-regular fa-eye text-sm"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <button type="submit" id="btn-login"
+                    class="w-full py-3.5 mt-2 bg-gradient-to-r from-indigo-600 via-indigo-500 to-blue-600 hover:from-indigo-500 hover:to-blue-500 active:scale-[0.98] text-white rounded-xl font-bold text-sm shadow-[0_10px_25px_-5px_rgba(79,70,229,0.5)] transition-all flex items-center justify-center gap-2">
+                    <span>เข้าสู่ระบบ</span>
+                    <i class="fa-solid fa-arrow-right text-xs"></i>
+                </button>
+            </form>
+
+            <div class="mt-6 pt-5 border-t border-white/10 flex items-center justify-center gap-2 text-[11px] text-slate-500">
+                <i class="fa-solid fa-shield-halved text-emerald-500/80"></i>
+                <span>ระบบจะรีเซ็ตการเข้าสู่ระบบอัตโนมัติทุกวันจันทร์</span>
+            </div>
+        </div>
+    </div>
+
     <div id="welcome-screen" class="fixed inset-0 z-[100] bg-animate flex flex-col items-center justify-center text-white transition-opacity duration-700">
         <div class="text-center mb-12 animate-[fadeIn_1s_ease-out]">
             <i class="fa-solid fa-cube text-6xl md:text-7xl text-indigo-400 mb-4 md:mb-6 drop-shadow-[0_0_20px_rgba(129,140,248,0.4)]"></i>
@@ -53,7 +109,19 @@
                 <a href="#" onclick="app.switchView('stock')" class="nav-item flex items-center px-4 py-2.5 rounded-lg transition-all hover:bg-white/10 hover:text-white" id="nav-stock">
                     <i class="fa-solid fa-warehouse w-6"></i> <span class="ml-2">สต็อกสินค้า</span>
                 </a>
+                <a href="#" onclick="app.switchView('price-chart')" class="nav-item flex items-center px-4 py-2.5 rounded-lg transition-all hover:bg-white/10 hover:text-white" id="nav-price-chart">
+                    <i class="fa-solid fa-chart-line w-6"></i> <span class="ml-2">กราฟราคาซื้อ-ขาย</span>
+                </a>
             </nav>
+            <div class="px-4 py-2.5 bg-[#020617]/60 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                <div id="printer-status-desktop" class="flex items-center gap-2 text-xs font-medium text-slate-400">
+                    <span class="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0"></span>
+                    <span>กำลังเช็กเครื่องพิมพ์...</span>
+                </div>
+                <button onclick="app.handleLogout()" class="text-slate-400 hover:text-rose-400 transition p-1" title="ออกจากระบบ">
+                    <i class="fa-solid fa-right-from-bracket"></i>
+                </button>
+            </div>
             <div class="p-4 bg-[#020617] border-t border-slate-800 flex gap-2">
                 <button onclick="app.fetchData(true)" class="bg-slate-700 hover:bg-slate-600 text-white px-3 py-2 rounded-lg shadow-lg flex items-center justify-center transition-all" title="อัปเดตข้อมูลล่าสุด">
                     <i class="fa-solid fa-rotate"></i>
@@ -66,12 +134,17 @@
 
         <div class="flex-1 flex flex-col h-screen overflow-hidden relative">
             <header class="md:hidden h-14 bg-white shadow-sm flex items-center justify-between px-4 z-30 border-b shrink-0">
-                <span class="font-bold text-slate-800 flex items-center gap-2">
-                    <i class="fa-solid fa-cube text-indigo-600"></i> Stock Pro
-                </span>
-                <div class="flex gap-3 items-center">
+                <div class="flex items-center gap-2">
+                    <span class="font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-cube text-indigo-600"></i> Stock Pro
+                    </span>
+                    <span id="printer-status-mobile" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500">
+                        <span class="w-2 h-2 rounded-full bg-slate-400"></span> เครื่องพิมพ์
+                    </span>
+                </div>
+                <div class="flex gap-2 items-center">
                     <button onclick="app.fetchData(true)" class="text-slate-500 hover:text-indigo-600 p-2"><i class="fa-solid fa-rotate"></i></button>
-                    <button onclick="app.openMultiModal()" class="bg-indigo-600 text-white px-4 py-1.5 rounded-lg text-sm font-bold flex items-center gap-2 shadow-md hover:bg-indigo-700 active:scale-95 transition-transform">
+                    <button onclick="app.openMultiModal()" class="bg-indigo-600 text-white px-3.5 py-1.5 rounded-lg text-sm font-bold flex items-center gap-1.5 shadow-md hover:bg-indigo-700 active:scale-95 transition-transform">
                         <i class="fa-solid fa-plus"></i> เพิ่มรายการ
                     </button>
                     <button onclick="app.toggleMobileMenu()" class="text-slate-600 p-2">
@@ -92,8 +165,15 @@
                     <a href="#" onclick="app.switchView('stock'); app.toggleMobileMenu();" class="text-slate-300 text-lg py-2 flex items-center gap-3">
                         <i class="fa-solid fa-warehouse w-6"></i> สต็อกสินค้า
                     </a>
+                    <a href="#" onclick="app.switchView('price-chart'); app.toggleMobileMenu();" class="text-slate-300 text-lg py-2 flex items-center gap-3">
+                        <i class="fa-solid fa-chart-line w-6"></i> กราฟราคาซื้อ-ขาย
+                    </a>
+                    <button onclick="app.handleLogout()" class="mt-auto text-rose-400 text-base py-2.5 px-3 rounded-lg bg-rose-500/10 flex items-center gap-3 font-bold">
+                        <i class="fa-solid fa-right-from-bracket w-6"></i> ออกจากระบบ
+                    </button>
                 </div>
             </div>
+
             <main class="flex-1 overflow-x-hidden overflow-y-auto bg-[#f1f5f9] p-4 md:p-8 relative">
                 <div id="view-dashboard" class="view-section space-y-6 opacity-0 transition-opacity duration-300">
                     <div class="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 mb-6">
@@ -190,7 +270,7 @@
                                 <canvas id="chart-trend" class="w-full h-full z-10"></canvas>
                                 <div id="empty-trend" class="hidden absolute text-slate-400 flex flex-col items-center">
                                     <i class="fa-solid fa-chart-line text-4xl mb-2 opacity-30"></i>
-                                    <span class="text-sm font-medium">ยังไม่มีข้อมูลในเดือนนี้</span>
+                                    <span class="text-sm font-medium">ยังไม่มีข้อมูลในช่วงนี้</span>
                                 </div>
                             </div>
                         </div>
@@ -333,6 +413,7 @@
                         <div id="pagination" class="p-3 md:p-4 flex justify-between items-center bg-white border-t border-slate-200 text-[10px] md:text-sm text-slate-500"></div>
                     </div>
                 </div>
+
                 <div id="view-stock" class="view-section hidden space-y-4 md:space-y-6">
                     <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
                         <div>
@@ -345,66 +426,218 @@
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 md:gap-6" id="stock-cards"></div>
                 </div>
+
+                <div id="view-price-chart" class="view-section hidden space-y-5">
+                    <div class="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
+                        <div>
+                            <h2 class="text-xl md:text-2xl font-bold text-slate-800">กราฟราคาซื้อ-ขาย</h2>
+                            <p class="text-slate-500 text-xs md:text-sm">ติดตามความเคลื่อนไหวราคาซื้อและราคาขายเฉลี่ยรายเดือน / รายปี</p>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2 w-full xl:w-auto">
+                            <div class="flex bg-white p-1 rounded-xl border border-slate-200 shadow-sm text-xs">
+                                <button type="button" onclick="app.setPriceMode('year')" id="price-mode-year" class="px-3 py-1.5 rounded-lg font-bold transition bg-indigo-600 text-white shadow-sm">รายปี</button>
+                                <button type="button" onclick="app.setPriceMode('month')" id="price-mode-month" class="px-3 py-1.5 rounded-lg font-bold transition text-slate-500 hover:bg-slate-50">รายเดือน</button>
+                            </div>
+                            <div class="flex items-center gap-1.5 bg-white p-1.5 rounded-xl shadow-sm border border-slate-200">
+                                <select id="price-year" onchange="app.renderPriceChart()" class="p-1 text-xs font-medium bg-transparent text-slate-700 outline-none"></select>
+                                <div id="price-month-wrap" class="hidden flex items-center gap-1.5">
+                                    <div class="w-px h-4 bg-slate-200"></div>
+                                    <select id="price-month" onchange="app.renderPriceChart()" class="p-1 text-xs font-medium bg-transparent text-slate-700 outline-none">
+                                        <option value="0">มกราคม</option>
+                                        <option value="1">กุมภาพันธ์</option>
+                                        <option value="2">มีนาคม</option>
+                                        <option value="3">เมษายน</option>
+                                        <option value="4">พฤษภาคม</option>
+                                        <option value="5">มิถุนายน</option>
+                                        <option value="6">กรกฎาคม</option>
+                                        <option value="7">สิงหาคม</option>
+                                        <option value="8">กันยายน</option>
+                                        <option value="9">ตุลาคม</option>
+                                        <option value="10">พฤศจิกายน</option>
+                                        <option value="11">ธันวาคม</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-1.5 bg-white p-1.5 rounded-xl shadow-sm border border-slate-200 flex-1 sm:flex-none">
+                                <select id="price-category" onchange="app.onPriceCategoryChange()" class="p-1 text-xs font-medium bg-transparent text-slate-700 outline-none max-w-[140px]"></select>
+                                <div class="w-px h-4 bg-slate-200"></div>
+                                <select id="price-product" onchange="app.renderPriceChart()" class="p-1 text-xs font-bold bg-transparent text-indigo-700 outline-none flex-1 sm:min-w-[140px]"></select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 relative overflow-hidden">
+                            <div class="flex justify-between items-start">
+                                <div>
+                                    <p class="text-slate-500 text-xs font-bold mb-1">ราคาซื้อเฉลี่ย</p>
+                                    <h3 class="text-2xl md:text-3xl font-extrabold text-rose-500" id="price-kpi-buy">-</h3>
+                                    <p class="text-[11px] text-slate-400 mt-1" id="price-kpi-buy-range">ต่ำสุด - / สูงสุด -</p>
+                                </div>
+                                <div class="p-3 bg-rose-50 text-rose-500 rounded-xl">
+                                    <i class="fa-solid fa-arrow-trend-down text-xl"></i>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 relative overflow-hidden">
+                            <div class="flex justify-between items-start">
+                                <div>
+                                    <p class="text-slate-500 text-xs font-bold mb-1">ราคาขายเฉลี่ย</p>
+                                    <h3 class="text-2xl md:text-3xl font-extrabold text-emerald-600" id="price-kpi-sell">-</h3>
+                                    <p class="text-[11px] text-slate-400 mt-1" id="price-kpi-sell-range">ต่ำสุด - / สูงสุด -</p>
+                                </div>
+                                <div class="p-3 bg-emerald-50 text-emerald-600 rounded-xl">
+                                    <i class="fa-solid fa-arrow-trend-up text-xl"></i>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 relative overflow-hidden">
+                            <div class="flex justify-between items-start">
+                                <div>
+                                    <p class="text-slate-500 text-xs font-bold mb-1">ส่วนต่างเฉลี่ย (ขาย - ซื้อ)</p>
+                                    <h3 class="text-2xl md:text-3xl font-extrabold text-indigo-600" id="price-kpi-diff">-</h3>
+                                    <p class="text-[11px] text-slate-400 mt-1" id="price-kpi-count">จำนวนรายการ: 0</p>
+                                </div>
+                                <div class="p-3 bg-indigo-50 text-indigo-600 rounded-xl">
+                                    <i class="fa-solid fa-scale-balanced text-xl"></i>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="bg-white p-4 md:p-6 rounded-2xl shadow-sm border border-slate-200">
+                        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 mb-4">
+                            <h3 class="font-bold text-sm md:text-base text-slate-700" id="price-chart-title">แนวโน้มราคา: ทองแดง</h3>
+                            <span class="text-xs text-slate-400" id="price-chart-subtitle">แสดงราคาเฉลี่ยต่อหน่วย (บาท)</span>
+                        </div>
+                        <div class="h-80 md:h-[380px] flex justify-center items-center relative">
+                            <canvas id="chart-price-history" class="w-full h-full z-10"></canvas>
+                            <div id="empty-price-chart" class="hidden absolute text-slate-400 flex flex-col items-center">
+                                <i class="fa-solid fa-chart-line text-4xl mb-2 opacity-30"></i>
+                                <span class="text-sm font-medium">ไม่มีข้อมูลราคาในช่วงเวลาที่เลือก</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div class="bg-white p-4 md:p-5 rounded-2xl shadow-sm border border-slate-200">
+                            <div class="flex justify-between items-center mb-3 pb-2 border-b border-slate-100">
+                                <h3 class="font-bold text-sm md:text-base text-slate-700 flex items-center gap-2">
+                                    <span class="w-7 h-7 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center text-xs"><i class="fa-solid fa-trophy"></i></span>
+                                    5 อันดับสินค้าทำกำไรสูงสุด
+                                </h3>
+                                <span class="text-[11px] text-slate-400">คลิกเพื่อดูกราฟ</span>
+                            </div>
+                            <div id="top-profit-list" class="space-y-2"></div>
+                        </div>
+
+                        <div class="bg-white p-4 md:p-5 rounded-2xl shadow-sm border border-slate-200">
+                            <div class="flex justify-between items-center mb-3 pb-2 border-b border-slate-100">
+                                <h3 class="font-bold text-sm md:text-base text-slate-700 flex items-center gap-2">
+                                    <span class="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-600 flex items-center justify-center text-xs"><i class="fa-solid fa-sack-dollar"></i></span>
+                                    5 อันดับสินค้ายอดขายสูงสุด
+                                </h3>
+                                <span class="text-[11px] text-slate-400">คลิกเพื่อดูกราฟ</span>
+                            </div>
+                            <div id="top-sales-list" class="space-y-2"></div>
+                        </div>
+                    </div>
+                </div>
             </main>
         </div>
     </div>
 
     <div id="modal-multi" class="fixed inset-0 bg-slate-900/80 hidden z-[110] flex items-end md:items-center justify-center p-0 md:p-4 backdrop-blur-sm transition-opacity">
-        <div class="bg-white w-full h-[90vh] md:h-[92vh] md:max-w-5xl flex flex-col relative overflow-hidden rounded-t-2xl md:rounded-2xl shadow-2xl" id="modal-content">
-            <div class="bg-slate-900 px-3 py-2 md:px-6 md:py-3 flex justify-between items-center flex-shrink-0 gap-2">
-                <div class="flex items-center gap-2">
-                    <i class="fa-solid fa-layer-group text-indigo-400 text-lg md:text-xl"></i>
-                    <h3 class="text-white font-bold text-base md:text-xl hidden md:block">เพิ่มรายการ</h3>
+        <div class="bg-white w-full h-[95vh] md:h-[92vh] md:max-w-5xl flex flex-col relative overflow-hidden rounded-t-3xl md:rounded-3xl shadow-2xl border border-slate-200/50" id="modal-content">
+            <div class="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 px-4 py-3 md:px-6 md:py-3.5 flex justify-between items-center flex-shrink-0 gap-2">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300">
+                        <i class="fa-solid fa-cash-register text-sm md:text-base"></i>
+                    </div>
+                    <div class="hidden md:block">
+                        <h3 class="text-white font-bold text-base leading-tight">เพิ่มรายการซื้อ-ขาย</h3>
+                        <p class="text-[11px] text-indigo-300/80">กดเลือกสินค้าด้านล่างเพื่อลงบิลทันที</p>
+                    </div>
                 </div>
                 <div class="flex-1 flex justify-end gap-2 items-center">
-                    <input type="date" id="multi-date" class="modal-input border border-slate-300 rounded shadow-sm focus:ring-2 focus:ring-indigo-500 outline-none w-32 md:w-auto">
-                    <select id="multi-type" class="modal-input border border-slate-300 rounded shadow-sm focus:ring-2 focus:ring-indigo-500 outline-none font-bold text-rose-600 w-28 md:w-40">
+                    <input type="date" id="multi-date" class="modal-input bg-white/95 border-0 rounded-xl shadow-sm focus:ring-2 focus:ring-indigo-400 outline-none w-32 md:w-auto text-slate-700 font-medium">
+                    <select id="multi-type" class="modal-input bg-white/95 border-0 rounded-xl shadow-sm focus:ring-2 focus:ring-indigo-400 outline-none font-bold text-rose-600 w-28 md:w-36">
                         <option value="ซื้อ">ซื้อ (ทุน)</option>
                         <option value="ขาย">ขาย (รายได้)</option>
                     </select>
-                    <button onclick="app.closeMultiModal()" class="text-slate-400 hover:text-white p-1 ml-2">
-                        <i class="fa-solid fa-times text-xl"></i>
+                    <button onclick="app.closeMultiModal()" class="w-8 h-8 rounded-xl bg-white/10 hover:bg-rose-500/80 text-slate-300 hover:text-white flex items-center justify-center transition ml-1">
+                        <i class="fa-solid fa-times text-base"></i>
                     </button>
                 </div>
             </div>
-            <div class="bg-slate-50 px-3 py-1.5 border-b flex justify-between items-center shadow-sm flex-shrink-0 z-10">
-                <span class="text-xs font-bold text-slate-500 uppercase">ยอดรวมทั้งสิ้น:</span>
-                <div>
-                    <span id="multi-grand-total" class="text-xl md:text-2xl font-bold text-indigo-600">0.00</span>
-                    <span class="text-[10px] font-bold text-slate-400 ml-1">฿</span>
+
+            <div class="bg-gradient-to-r from-indigo-50 via-white to-indigo-50/50 px-4 md:px-6 py-2 border-b border-indigo-100 flex justify-between items-center flex-shrink-0">
+                <div class="flex items-center gap-2">
+                    <span class="w-2 h-2 rounded-full bg-indigo-500 animate-pulse"></span>
+                    <span class="text-xs md:text-sm font-bold text-slate-700">รายการในบิล <span id="multi-item-count" class="text-indigo-600 bg-indigo-100 px-2 py-0.5 rounded-full text-xs ml-1">0</span></span>
+                </div>
+                <div class="flex items-baseline gap-1.5">
+                    <span class="text-xs font-medium text-slate-500">ยอดรวมสุทธิ</span>
+                    <span id="multi-grand-total" class="text-2xl md:text-3xl font-extrabold text-indigo-600 tracking-tight">0</span>
+                    <span class="text-xs font-bold text-slate-400">฿</span>
                 </div>
             </div>
-            <div class="flex-1 overflow-y-auto p-2 md:p-4 bg-slate-100" id="multi-scroll-area">
-                <div class="hidden md:flex bg-slate-200 border border-slate-300 rounded-t-lg text-[10px] text-slate-600 font-bold uppercase p-2 border-b">
+
+            <div class="h-[34%] overflow-y-auto p-2.5 md:p-3.5 bg-slate-100/80 border-b border-slate-200" id="multi-scroll-area">
+                <div class="hidden md:flex bg-slate-200/80 border border-slate-300/70 rounded-t-xl text-[11px] text-slate-600 font-bold px-3 py-2">
                     <div class="w-8 text-center">#</div>
                     <div class="flex-1 px-2">สินค้า</div>
-                    <div class="w-40 px-2">หมวดหมู่</div> 
-                    <div class="w-20 px-2 text-right">ราคา</div>
-                    <div class="w-20 px-2 text-right">จำนวน</div>
+                    <div class="w-24 px-2 text-right">ราคา</div>
+                    <div class="w-24 px-2 text-right">จำนวน</div>
                     <div class="w-16 px-2 text-center">หน่วย</div>
                     <div class="w-24 px-2 text-right">รวม</div>
                     <div class="w-8 text-center"><i class="fa-solid fa-trash"></i></div>
                 </div>
-                <div id="multi-items-body" class="flex flex-col gap-2 md:gap-0 md:bg-white md:border md:border-t-0 md:border-slate-300 md:rounded-b-lg overflow-hidden pb-1 md:pb-0"></div>
-                <button onclick="app.addMultiRow()" class="mt-2 md:mt-4 w-full py-3 border-2 border-dashed border-indigo-300 text-indigo-600 bg-white md:bg-indigo-50/50 rounded-xl md:rounded-lg font-bold text-sm transition hover:bg-indigo-100 flex items-center justify-center gap-2 shadow-sm">
-                    <i class="fa-solid fa-plus-circle text-base"></i> เพิ่มแถวสินค้า
-                </button>
-            </div>
-            <div class="bg-white p-3 md:p-3 border-t flex flex-col md:flex-row justify-between gap-3 md:gap-2 flex-shrink-0 z-20 shadow-[0_-4px_10px_rgba(0,0,0,0.05)]">
-                <div class="flex justify-between items-center text-[10px] text-slate-500 bg-slate-50 px-2 py-1.5 rounded flex-1 md:flex-none md:w-1/2 border border-slate-100">
-                    <div class="truncate max-w-[120px] md:max-w-[200px]">
-                        <span class="font-bold text-indigo-600" id="info-name">-</span>
+                <div id="multi-empty-state" class="bg-white/90 border-2 border-dashed border-slate-200 rounded-xl md:rounded-t-none py-6 text-center text-slate-400 flex flex-col items-center justify-center">
+                    <div class="w-11 h-11 rounded-full bg-indigo-50 text-indigo-400 flex items-center justify-center mb-2">
+                        <i class="fa-solid fa-hand-pointer text-lg"></i>
                     </div>
-                    <div class="flex gap-2">
-                        <span>เหลือ: <b id="info-stock" class="text-slate-700">-</b></span>
-                        <span class="border-l pl-2">ทุน: <b id="info-buy" class="text-rose-500">-</b></span>
-                        <span class="border-l pl-2 hidden md:inline">ขาย: <b id="info-sell" class="text-emerald-500">-</b></span>
+                    <span class="text-sm font-medium text-slate-500">ยังไม่มีรายการในบิล</span>
+                    <span class="text-xs text-slate-400 mt-0.5">แตะการ์ดสินค้าด้านล่างเพื่อเพิ่มเข้าบิลทันที</span>
+                </div>
+                <div id="multi-items-body" class="flex flex-col gap-2 md:gap-0 md:bg-white md:border md:border-t-0 md:border-slate-200 md:rounded-b-xl overflow-hidden shadow-sm"></div>
+            </div>
+
+            <div class="flex-1 flex flex-col overflow-hidden bg-slate-50">
+                <div class="px-3 md:px-4 pt-2.5 pb-2 bg-white border-b border-slate-200/80 space-y-2 flex-shrink-0">
+                    <div class="flex items-center gap-2">
+                        <div class="relative flex-1">
+                            <i class="fa-solid fa-search absolute left-3.5 top-1/2 -translate-y-1/2 text-indigo-400 text-sm"></i>
+                            <input type="text" id="quick-pick-search" oninput="app.renderQuickPick()" placeholder="ค้นหาสินค้าที่ไม่ประจำ หรือพิมพ์ชื่อสินค้าใหม่..." class="w-full pl-10 pr-8 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:ring-2 focus:ring-indigo-500 transition">
+                            <button onclick="document.getElementById('quick-pick-search').value=''; app.renderQuickPick();" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-rose-500 text-sm">
+                                <i class="fa-solid fa-times-circle"></i>
+                            </button>
+                        </div>
+                        <span class="text-xs font-medium text-slate-400 hidden sm:inline shrink-0 bg-slate-100 px-2.5 py-1.5 rounded-lg" id="quick-pick-label">สินค้าประจำ</span>
+                    </div>
+                    <div id="quick-pick-cats" class="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar"></div>
+                </div>
+                <div id="quick-pick-grid" class="flex-1 overflow-y-auto p-3 md:p-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 content-start"></div>
+            </div>
+
+            <div class="bg-white px-3 py-2.5 md:px-5 md:py-3 border-t border-slate-200 flex flex-col md:flex-row justify-between items-center gap-2.5 flex-shrink-0 z-20 shadow-[0_-4px_15px_rgba(0,0,0,0.04)]">
+                <div class="flex justify-between items-center text-xs text-slate-500 bg-slate-50 px-3 py-2 rounded-xl w-full md:w-auto md:min-w-[340px] border border-slate-200/70">
+                    <div class="truncate max-w-[140px] md:max-w-[180px] flex items-center gap-1.5">
+                        <i class="fa-solid fa-box text-indigo-400 text-[11px]"></i>
+                        <span class="font-bold text-slate-700" id="info-name">ยังไม่ได้เลือกสินค้า</span>
+                    </div>
+                    <div class="flex gap-2.5 text-[11px]">
+                        <span>เหลือ: <b id="info-stock" class="text-slate-800">-</b></span>
+                        <span class="border-l border-slate-200 pl-2.5">ทุน: <b id="info-buy" class="text-rose-500">-</b></span>
+                        <span class="border-l border-slate-200 pl-2.5 hidden sm:inline">ขาย: <b id="info-sell" class="text-emerald-600">-</b></span>
                     </div>
                 </div>
                 <div class="flex gap-2 w-full md:w-auto">
-                    <button onclick="app.closeMultiModal()" class="flex-1 md:flex-none md:w-20 py-3 md:py-1.5 bg-slate-100 text-slate-600 rounded-xl md:rounded text-sm font-bold hover:bg-slate-200 transition">ยกเลิก</button>
-                    <button onclick="app.saveMultiItems(false)" class="flex-1 md:flex-none md:w-28 py-3 md:py-1.5 bg-slate-600 text-white rounded-xl md:rounded text-sm font-bold shadow-md hover:bg-slate-700 transition">บันทึกเฉยๆ</button>
-                    <button onclick="app.saveMultiItems(true)" class="flex-1 md:flex-none md:w-36 py-3 md:py-1.5 bg-indigo-600 text-white rounded-xl md:rounded text-sm font-bold shadow-md hover:bg-indigo-700 transition">บันทึก & พิมพ์สลิป</button>
+                    <button onclick="app.closeMultiModal()" class="flex-1 md:flex-none px-4 py-2.5 md:py-2 bg-slate-100 text-slate-600 rounded-xl text-sm font-bold hover:bg-slate-200 transition">ยกเลิก</button>
+                    <button onclick="app.saveMultiItems(false)" class="flex-1 md:flex-none px-5 py-2.5 md:py-2 bg-slate-700 text-white rounded-xl text-sm font-bold shadow-sm hover:bg-slate-800 transition">บันทึกเฉยๆ</button>
+                    <button onclick="app.saveMultiItems(true)" class="flex-1 md:flex-none px-5 py-2.5 md:py-2 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white rounded-xl text-sm font-bold shadow-md shadow-indigo-200 transition flex items-center justify-center gap-2">
+                        <i class="fa-solid fa-print"></i> บันทึก & พิมพ์สลิป
+                    </button>
                 </div>
             </div>
         </div>
@@ -460,6 +693,6 @@
     <div id="global-dropdown"></div>
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="app.js"></script>
+    <script src="app.js?v=8"></script>
 </body>
 </html>

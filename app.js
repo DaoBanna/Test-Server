@@ -4,68 +4,250 @@ const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const CACHE_KEY = 'stock_pro_data';
 const CACHE_TIME_KEY = 'stock_pro_time';
-const CACHE_EXPIRY_MS = 15 * 60 * 1000;
+
+const cacheDB = {
+    dbPromise: null,
+    open: function() {
+        if (!this.dbPromise) {
+            this.dbPromise = new Promise((resolve, reject) => {
+                const req = indexedDB.open('StockProCacheDB', 1);
+                req.onupgradeneeded = (e) => {
+                    const idb = e.target.result;
+                    if (!idb.objectStoreNames.contains('store')) {
+                        idb.createObjectStore('store');
+                    }
+                };
+                req.onsuccess = (e) => resolve(e.target.result);
+                req.onerror = (e) => reject(e.target.error);
+            });
+        }
+        return this.dbPromise;
+    },
+    get: async function(key) {
+        try {
+            const idb = await this.open();
+            return new Promise((resolve) => {
+                const tx = idb.transaction('store', 'readonly');
+                const req = tx.objectStore('store').get(key);
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(null);
+            });
+        } catch {
+            return null;
+        }
+    },
+    set: async function(key, val) {
+        try {
+            const idb = await this.open();
+            return new Promise((resolve) => {
+                const tx = idb.transaction('store', 'readwrite');
+                tx.objectStore('store').put(val, key);
+                tx.oncomplete = () => resolve(true);
+                tx.onerror = () => resolve(false);
+            });
+        } catch {
+            return false;
+        }
+    }
+};
 
 const app = {
-    data: [], 
-    categories: [], 
-    products: [], 
-    filteredData: [], 
-    currentPage: 1, 
-    rowsPerPage: 15, 
-    currentTab: 'all', 
-    sortCol: 'date', 
+    data: [],
+    categories: [],
+    products: [],
+    filteredData: [],
+    currentPage: 1,
+    rowsPerPage: 15,
+    currentTab: 'all',
+    sortCol: 'date',
     sortAsc: false,
-    charts: { trend: null, cat: null }, 
-    activeInput: null, 
+    charts: { trend: null, cat: null, price: null },
+    activeInput: null,
     lastReceiptData: null,
     isInitialLoad: true,
     isSaving: false,
+    isFetching: false,
+    quickCategory: 'all',
+    priceChartMode: 'year',
+    priceFilterInitialized: false,
 
-    init: function() {
-        setTimeout(() => { 
-            const l = document.getElementById('loader'); 
-            if (l) { 
-                l.style.opacity = '0'; 
-                setTimeout(() => l.classList.add('hidden'), 500); 
-            } 
-        }, 50);
+    fmtDec: function(n, digits = 2) {
+        return Number(n || 0).toLocaleString('en-US', {
+            minimumFractionDigits: digits,
+            maximumFractionDigits: digits
+        });
+    },
 
-        this.fetchData(false);
-        this.subscribeRealtime();
-        this.setupListeners();
+    fmtNum: function(n) {
+        return Number(n || 0).toLocaleString('en-US');
+    },
 
-        const multiDate = document.getElementById('multi-date'); 
-        if (multiDate) {
-            multiDate.valueAsDate = new Date(); 
+    getCurrentMondayKey: function() {
+        const now = new Date();
+        const day = now.getDay();
+        const diff = now.getDate() - day + (day === 0 ? -6 : 1);
+        const monday = new Date(now.getFullYear(), now.getMonth(), diff);
+        return `${monday.getFullYear()}-${String(monday.getMonth() + 1).padStart(2, '0')}-${String(monday.getDate()).padStart(2, '0')}`;
+    },
+
+    checkAuth: async function() {
+        const { data: { session } } = await db.auth.getSession();
+        const currentMonday = this.getCurrentMondayKey();
+        const savedMonday = localStorage.getItem('stock_pro_login_week');
+
+        if (!session || savedMonday !== currentMonday) {
+            if (session) await db.auth.signOut();
+            localStorage.removeItem('stock_pro_login_week');
+            document.getElementById('login-screen').classList.remove('hidden');
+            return false;
         }
 
-        document.addEventListener('click', (e) => { 
-            const dropdown = document.getElementById('global-dropdown'); 
-            if (this.activeInput && !this.activeInput.contains(e.target) && !dropdown.contains(e.target)) { 
-                dropdown.style.display = 'none'; 
-                this.activeInput = null; 
-            } 
+        document.getElementById('login-screen').classList.add('hidden');
+        return true;
+    },
+
+    handleLogin: async function(e) {
+        e.preventDefault();
+        const userVal = document.getElementById('login-user').value.trim();
+        const passVal = document.getElementById('login-pass').value;
+        const email = userVal.includes('@') ? userVal : `${userVal}@banna.com`;
+
+        const btn = document.getElementById('btn-login');
+        btn.disabled = true;
+        btn.textContent = 'กำลังตรวจสอบ...';
+
+        try {
+            const { error } = await db.auth.signInWithPassword({ email, password: passVal });
+            if (error) throw error;
+
+            localStorage.setItem('stock_pro_login_week', this.getCurrentMondayKey());
+            document.getElementById('login-screen').classList.add('hidden');
+            document.getElementById('login-pass').value = '';
+
+            this.fetchData(true);
+            this.subscribeRealtime();
+            this.subscribePrinterStatus();
+        } catch (err) {
+            Swal.fire('เข้าสู่ระบบไม่สำเร็จ', 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง', 'error');
+        } finally {
+            btn.disabled = false;
+            btn.textContent = 'เข้าสู่ระบบ';
+        }
+    },
+
+    handleLogout: async function() {
+        await db.auth.signOut();
+        localStorage.removeItem('stock_pro_login_week');
+        location.reload();
+    },
+
+    init: async function() {
+        setTimeout(() => {
+            const l = document.getElementById('loader');
+            if (l) {
+                l.style.opacity = '0';
+                setTimeout(() => l.classList.add('hidden'), 500);
+            }
+        }, 50);
+
+        try {
+            localStorage.removeItem(CACHE_KEY);
+            localStorage.removeItem(CACHE_TIME_KEY);
+        } catch {}
+
+        this.setupListeners();
+
+        const multiDate = document.getElementById('multi-date');
+        if (multiDate) {
+            multiDate.valueAsDate = new Date();
+        }
+
+        document.addEventListener('click', (e) => {
+            const dropdown = document.getElementById('global-dropdown');
+            if (this.activeInput && !this.activeInput.contains(e.target) && !dropdown.contains(e.target)) {
+                dropdown.style.display = 'none';
+                this.activeInput = null;
+            }
         });
 
-        document.addEventListener('scroll', (e) => { 
-            const dropdown = document.getElementById('global-dropdown'); 
-            if (e.target === dropdown || dropdown.contains(e.target)) return; 
-            if (dropdown.style.display === 'block') { 
-                dropdown.style.display = 'none'; 
-                this.activeInput = null; 
-            } 
+        document.addEventListener('scroll', (e) => {
+            const dropdown = document.getElementById('global-dropdown');
+            if (e.target === dropdown || dropdown.contains(e.target)) return;
+            if (dropdown.style.display === 'block') {
+                dropdown.style.display = 'none';
+                this.activeInput = null;
+            }
         }, true);
 
-        const scrollArea = document.getElementById('multi-scroll-area'); 
-        if (scrollArea) { 
-            scrollArea.addEventListener('scroll', () => { 
-                const dropdown = document.getElementById('global-dropdown'); 
-                if (dropdown.style.display === 'block') { 
-                    dropdown.style.display = 'none'; 
-                    this.activeInput = null; 
-                } 
-            }); 
+        const scrollArea = document.getElementById('multi-scroll-area');
+        if (scrollArea) {
+            scrollArea.addEventListener('scroll', () => {
+                const dropdown = document.getElementById('global-dropdown');
+                if (dropdown.style.display === 'block') {
+                    dropdown.style.display = 'none';
+                    this.activeInput = null;
+                }
+            });
+        }
+
+        const isLoggedIn = await this.checkAuth();
+        if (isLoggedIn) {
+            this.fetchData(false);
+            this.subscribeRealtime();
+            this.subscribePrinterStatus();
+        }
+
+        document.addEventListener('visibilitychange', async () => {
+            if (document.visibilityState === 'visible') {
+                const ok = await this.checkAuth();
+                if (ok) this.fetchData(false);
+            }
+        });
+    },
+
+    saveCache: function() {
+        cacheDB.set(CACHE_KEY, this.data);
+        cacheDB.set(CACHE_TIME_KEY, Date.now());
+    },
+
+    subscribePrinterStatus: function() {
+        const channel = db.channel('printer-presence');
+        const checkPresence = () => {
+            const state = channel.presenceState();
+            const isOnline = Object.keys(state).length > 0;
+            this.updatePrinterUI(isOnline);
+        };
+
+        channel
+            .on('presence', { event: 'sync' }, checkPresence)
+            .on('presence', { event: 'join' }, checkPresence)
+            .on('presence', { event: 'leave' }, checkPresence)
+            .subscribe((status) => {
+                if (status === 'SUBSCRIBED') {
+                    checkPresence();
+                } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
+                    this.updatePrinterUI(false);
+                }
+            });
+    },
+
+    updatePrinterUI: function(isOnline) {
+        const desktopEl = document.getElementById('printer-status-desktop');
+        const mobileEl = document.getElementById('printer-status-mobile');
+
+        if (desktopEl) {
+            desktopEl.innerHTML = isOnline
+                ? `<span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)] animate-pulse shrink-0"></span><span class="text-emerald-400 font-bold">เครื่องพิมพ์ออนไลน์</span>`
+                : `<span class="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0"></span><span class="text-rose-400 font-bold">เครื่องพิมพ์ออฟไลน์</span>`;
+        }
+
+        if (mobileEl) {
+            mobileEl.className = isOnline
+                ? 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200'
+                : 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200';
+            mobileEl.innerHTML = isOnline
+                ? `<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> ออนไลน์`
+                : `<span class="w-2 h-2 rounded-full bg-rose-500"></span> ออฟไลน์`;
         }
     },
 
@@ -104,28 +286,27 @@ const app = {
                     this.data = this.data.filter(t => Number(t.id) !== deletedId);
                 }
 
-                localStorage.setItem(CACHE_KEY, JSON.stringify(this.data));
-                localStorage.setItem(CACHE_TIME_KEY, Date.now());
+                this.saveCache();
                 this.processData();
             })
             .subscribe();
     },
 
     enterApp: function(action) {
-        if (action === 'add') { 
-            this.openMultiModal(); 
-        } else { 
-            const welcome = document.getElementById('welcome-screen'); 
-            welcome.style.opacity = '0'; 
-            setTimeout(() => { 
-                welcome.classList.add('hidden'); 
-                this.switchView('dashboard'); 
-            }, 700); 
+        if (action === 'add') {
+            this.openMultiModal();
+        } else {
+            const welcome = document.getElementById('welcome-screen');
+            welcome.style.opacity = '0';
+            setTimeout(() => {
+                welcome.classList.add('hidden');
+                this.switchView('dashboard');
+            }, 700);
         }
     },
 
-    toggleMobileMenu: function() { 
-        document.getElementById('mobile-menu').classList.toggle('hidden'); 
+    toggleMobileMenu: function() {
+        document.getElementById('mobile-menu').classList.toggle('hidden');
     },
 
     toggleFilters: function() {
@@ -141,19 +322,17 @@ const app = {
     },
 
     fetchData: async function(forceRefresh = false) {
+        if (this.isFetching) return;
+        this.isFetching = true;
+
         try {
             if (!forceRefresh) {
-                const cachedData = localStorage.getItem(CACHE_KEY);
-                const cachedTime = localStorage.getItem(CACHE_TIME_KEY);
-                
-                if (cachedData && cachedTime && (Date.now() - cachedTime < CACHE_EXPIRY_MS)) {
-                    this.data = JSON.parse(cachedData);
+                const cachedData = await cacheDB.get(CACHE_KEY);
+                if (cachedData && cachedData.length > 0 && this.data.length === 0) {
+                    this.data = cachedData;
                     this.processData();
-                    return; 
                 }
-            }
-
-            if (forceRefresh) {
+            } else {
                 Swal.fire({ title: 'กำลังอัปเดตข้อมูลล่าสุด...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
             }
 
@@ -193,60 +372,73 @@ const app = {
                 };
             }).filter(t => t.id && !isNaN(t.date));
 
-            localStorage.setItem(CACHE_KEY, JSON.stringify(this.data));
-            localStorage.setItem(CACHE_TIME_KEY, Date.now());
-
+            this.saveCache();
             this.processData();
             if (forceRefresh) Swal.close();
 
         } catch (e) {
-            Swal.fire('เกิดข้อผิดพลาดในการโหลดข้อมูล', e.message, 'error');
+            if (forceRefresh) Swal.fire('เกิดข้อผิดพลาดในการโหลดข้อมูล', e.message, 'error');
+        } finally {
+            this.isFetching = false;
         }
     },
 
     processData: function() {
-        const pCounts = {}; 
+        this.data.sort((a, b) => {
+            const timeA = a && a.date ? Number(a.date) : 0;
+            const timeB = b && b.date ? Number(b.date) : 0;
+            if (timeA !== timeB) return timeB - timeA;
+            return Number(b.id || 0) - Number(a.id || 0);
+        });
+
+        const pCounts = {};
         const cCounts = {};
 
-        this.data.forEach(t => { 
-            if (t && t.product) pCounts[t.product] = (pCounts[t.product] || 0) + 1; 
-            if (t && t.category) cCounts[t.category] = (cCounts[t.category] || 0) + 1; 
+        this.data.forEach(t => {
+            if (t && t.product) pCounts[t.product] = (pCounts[t.product] || 0) + 1;
+            if (t && t.category) cCounts[t.category] = (cCounts[t.category] || 0) + 1;
         });
 
         this.categories = [...new Set(this.data.filter(t => t && t.category).map(t => t.category))].filter(String).sort((a, b) => cCounts[b] - cCounts[a]);
         this.products = [...new Set(this.data.filter(t => t && t.product).map(t => t.product))].filter(String).sort((a, b) => pCounts[b] - pCounts[a]);
 
-        this.populateYearFilters(); 
+        this.populateYearFilters();
         this.populateDayFilters();
+        this.populatePriceFilters();
 
         if (this.isInitialLoad) {
-            const today = new Date(); 
-            const yEl = document.getElementById('dash-year'); 
+            const today = new Date();
+            const yEl = document.getElementById('dash-year');
             const mEl = document.getElementById('dash-month');
-            if (yEl) yEl.value = today.getFullYear(); 
+            if (yEl) yEl.value = today.getFullYear();
             if (mEl) mEl.value = today.getMonth();
             this.isInitialLoad = false;
         }
 
-        this.renderDashboard(); 
-        this.applyFilters(); 
+        this.renderDashboard();
+        this.applyFilters();
         this.renderStock();
+        if (!document.getElementById('view-price-chart').classList.contains('hidden')) {
+            this.renderPriceChart();
+        }
     },
 
     populateYearFilters: function() {
         const years = [...new Set(this.data.filter(t => t && t.date).map(t => new Date(t.date).getFullYear()))].filter(y => !isNaN(y)).sort((a, b) => b - a);
         const currentYear = new Date().getFullYear();
 
-        if (!years.includes(currentYear)) { 
-            years.unshift(currentYear); 
+        if (!years.includes(currentYear)) {
+            years.unshift(currentYear);
         }
 
         const html = '<option value="all">ทุกปี</option>' + years.map(y => `<option value="${y}">${y}</option>`).join('');
         const dashY = document.getElementById('dash-year');
         const filterY = document.getElementById('filter-year');
+        const priceY = document.getElementById('price-year');
 
         const prevDashY = dashY ? dashY.value : null;
         const prevFilterY = filterY ? filterY.value : null;
+        const prevPriceY = priceY ? priceY.value : null;
 
         if (filterY) {
             filterY.innerHTML = html;
@@ -255,6 +447,10 @@ const app = {
         if (dashY) {
             dashY.innerHTML = html;
             if (prevDashY) dashY.value = prevDashY;
+        }
+        if (priceY) {
+            priceY.innerHTML = html;
+            priceY.value = prevPriceY || currentYear;
         }
     },
 
@@ -277,66 +473,414 @@ const app = {
         }
     },
 
+    populatePriceFilters: function() {
+        const catEl = document.getElementById('price-category');
+        const prodEl = document.getElementById('price-product');
+        const monthEl = document.getElementById('price-month');
+        if (!catEl || !prodEl) return;
+
+        const prevCat = catEl.value;
+        const prevProd = prodEl.value;
+
+        catEl.innerHTML = '<option value="all">ทุกหมวดหมู่</option>' +
+            this.categories.map(c => `<option value="${c.replace(/"/g, '"')}">${c}</option>`).join('');
+
+        if (!this.priceFilterInitialized) {
+            catEl.value = 'all';
+            if (monthEl) monthEl.value = new Date().getMonth();
+            this.updatePriceProductOptions('all', this.products.includes('ทองแดง') ? 'ทองแดง' : (this.products[0] || 'all'));
+            this.priceFilterInitialized = true;
+        } else {
+            catEl.value = prevCat && [...catEl.options].some(o => o.value === prevCat) ? prevCat : 'all';
+            this.updatePriceProductOptions(catEl.value, prevProd);
+        }
+    },
+
+    updatePriceProductOptions: function(selectedCat, preferredProd = null) {
+        const prodEl = document.getElementById('price-product');
+        if (!prodEl) return;
+
+        let prods = this.products;
+        if (selectedCat && selectedCat !== 'all') {
+            const set = new Set(this.data.filter(t => t && t.category === selectedCat && t.product).map(t => t.product));
+            prods = this.products.filter(p => set.has(p));
+        }
+
+        prodEl.innerHTML = '<option value="all">ทุกสินค้าในหมวดนี้</option>' +
+            prods.map(p => `<option value="${p.replace(/"/g, '"')}">${p}</option>`).join('');
+
+        if (preferredProd && prods.includes(preferredProd)) {
+            prodEl.value = preferredProd;
+        } else if (selectedCat === 'all' && prods.includes('ทองแดง') && !preferredProd) {
+            prodEl.value = 'ทองแดง';
+        } else if (preferredProd === 'all') {
+            prodEl.value = 'all';
+        } else {
+            prodEl.value = prods.length === 1 ? prods[0] : 'all';
+        }
+    },
+
+    onPriceCategoryChange: function() {
+        const catVal = document.getElementById('price-category').value;
+        this.updatePriceProductOptions(catVal, 'all');
+        this.renderPriceChart();
+    },
+
+    setPriceMode: function(mode) {
+        this.priceChartMode = mode;
+        const btnYear = document.getElementById('price-mode-year');
+        const btnMonth = document.getElementById('price-mode-month');
+        const monthWrap = document.getElementById('price-month-wrap');
+        const yearEl = document.getElementById('price-year');
+
+        if (mode === 'year') {
+            btnYear.className = 'px-3 py-1.5 rounded-lg font-bold transition bg-indigo-600 text-white shadow-sm';
+            btnMonth.className = 'px-3 py-1.5 rounded-lg font-bold transition text-slate-500 hover:bg-slate-50';
+            if (monthWrap) monthWrap.classList.add('hidden');
+        } else {
+            btnMonth.className = 'px-3 py-1.5 rounded-lg font-bold transition bg-indigo-600 text-white shadow-sm';
+            btnYear.className = 'px-3 py-1.5 rounded-lg font-bold transition text-slate-500 hover:bg-slate-50';
+            if (monthWrap) monthWrap.classList.remove('hidden');
+            if (yearEl && yearEl.value === 'all') {
+                yearEl.value = new Date().getFullYear();
+            }
+        }
+        this.renderPriceChart();
+    },
+
+    renderPriceChart: function() {
+        const yearEl = document.getElementById('price-year');
+        const monthEl = document.getElementById('price-month');
+        const catEl = document.getElementById('price-category');
+        const prodEl = document.getElementById('price-product');
+        const canvas = document.getElementById('chart-price-history');
+        const emptyEl = document.getElementById('empty-price-chart');
+        if (!canvas || !yearEl || !catEl || !prodEl) return;
+
+        const selectedYear = yearEl.value;
+        const selectedMonth = monthEl ? Number(monthEl.value) : new Date().getMonth();
+        const selectedCat = catEl.value;
+        const selectedProd = prodEl.value;
+        const mode = this.priceChartMode || 'year';
+
+        const filtered = this.data.filter(t => {
+            if (!t || !t.date || isNaN(t.price) || t.price <= 0) return false;
+            if (selectedCat !== 'all' && t.category !== selectedCat) return false;
+            if (selectedProd !== 'all' && t.product !== selectedProd) return false;
+
+            const d = new Date(t.date);
+            if (isNaN(d.getTime())) return false;
+            if (selectedYear !== 'all' && d.getFullYear() != selectedYear) return false;
+            if (mode === 'month' && d.getMonth() !== selectedMonth) return false;
+            return true;
+        });
+
+        const titleTarget = selectedProd !== 'all' ? selectedProd : (selectedCat !== 'all' ? `หมวดหมู่: ${selectedCat}` : 'สินค้าทั้งหมด');
+        const monthNames = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+        const periodText = mode === 'month'
+            ? `${monthNames[selectedMonth]} ${selectedYear === 'all' ? 'ทุกปี' : selectedYear}`
+            : (selectedYear === 'all' ? 'ทุกปี (รายเดือน)' : `ปี ${selectedYear} (รายเดือน)`);
+
+        const titleEl = document.getElementById('price-chart-title');
+        const subEl = document.getElementById('price-chart-subtitle');
+        if (titleEl) titleEl.textContent = `แนวโน้มราคา: ${titleTarget}`;
+        if (subEl) subEl.textContent = `ช่วงเวลา: ${periodText} (ราคาเฉลี่ยต่อหน่วย)`;
+
+        const buyRows = filtered.filter(t => t.type === 'ซื้อ');
+        const sellRows = filtered.filter(t => t.type === 'ขาย');
+        const avgBuy = buyRows.length ? buyRows.reduce((s, t) => s + t.price, 0) / buyRows.length : null;
+        const avgSell = sellRows.length ? sellRows.reduce((s, t) => s + t.price, 0) / sellRows.length : null;
+
+        document.getElementById('price-kpi-buy').textContent = avgBuy !== null ? this.fmtDec(avgBuy) + ' ฿' : '-';
+        document.getElementById('price-kpi-sell').textContent = avgSell !== null ? this.fmtDec(avgSell) + ' ฿' : '-';
+        document.getElementById('price-kpi-diff').textContent = (avgBuy !== null && avgSell !== null)
+            ? ((avgSell - avgBuy) >= 0 ? '+' : '') + this.fmtDec(avgSell - avgBuy) + ' ฿'
+            : '-';
+
+        document.getElementById('price-kpi-buy-range').textContent = buyRows.length
+            ? `ต่ำสุด ${this.fmtNum(Math.min(...buyRows.map(t => t.price)))} / สูงสุด ${this.fmtNum(Math.max(...buyRows.map(t => t.price)))} ฿`
+            : 'ยังไม่มีรายการซื้อ';
+
+        document.getElementById('price-kpi-sell-range').textContent = sellRows.length
+            ? `ต่ำสุด ${this.fmtNum(Math.min(...sellRows.map(t => t.price)))} / สูงสุด ${this.fmtNum(Math.max(...sellRows.map(t => t.price)))} ฿`
+            : 'ยังไม่มีรายการขาย';
+
+        document.getElementById('price-kpi-count').textContent = `ซื้อ ${this.fmtNum(buyRows.length)} ครั้ง • ขาย ${this.fmtNum(sellRows.length)} ครั้ง`;
+
+        this.renderPriceRankings(selectedYear, selectedMonth, selectedCat, mode);
+
+        if (this.charts.price) {
+            this.charts.price.destroy();
+            this.charts.price = null;
+        }
+
+        if (filtered.length === 0) {
+            canvas.style.display = 'none';
+            if (emptyEl) emptyEl.classList.remove('hidden');
+            return;
+        }
+
+        canvas.style.display = 'block';
+        if (emptyEl) emptyEl.classList.add('hidden');
+
+        const grouped = {};
+        filtered.forEach(t => {
+            const d = new Date(t.date);
+            let key;
+            if (mode === 'month') {
+                key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            } else {
+                key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+            }
+            if (!grouped[key]) grouped[key] = { buySum: 0, buyCnt: 0, sellSum: 0, sellCnt: 0 };
+            if (t.type === 'ซื้อ') {
+                grouped[key].buySum += t.price;
+                grouped[key].buyCnt += 1;
+            } else if (t.type === 'ขาย') {
+                grouped[key].sellSum += t.price;
+                grouped[key].sellCnt += 1;
+            }
+        });
+
+        const sortedKeys = Object.keys(grouped).sort();
+        const labels = sortedKeys.map(k => {
+            const parts = k.split('-');
+            if (mode === 'month') return `${parts[2]}/${parts[1]}`;
+            return `${monthNames[Number(parts[1]) - 1]} ${parts[0].slice(-2)}`;
+        });
+
+        const buySeries = sortedKeys.map(k => grouped[k].buyCnt ? Number((grouped[k].buySum / grouped[k].buyCnt).toFixed(2)) : null);
+        const sellSeries = sortedKeys.map(k => grouped[k].sellCnt ? Number((grouped[k].sellSum / grouped[k].sellCnt).toFixed(2)) : null);
+
+        const ctx = canvas.getContext('2d');
+        this.charts.price = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: labels,
+                datasets: [
+                    {
+                        label: 'ราคาซื้อเฉลี่ย (฿)',
+                        data: buySeries,
+                        borderColor: '#f43f5e',
+                        backgroundColor: 'rgba(244, 63, 94, 0.12)',
+                        borderWidth: 2.5,
+                        pointRadius: 4,
+                        pointHoverRadius: 6,
+                        tension: 0.25,
+                        spanGaps: true,
+                        fill: true
+                    },
+                    {
+                        label: 'ราคาขายเฉลี่ย (฿)',
+                        data: sellSeries,
+                        borderColor: '#10b981',
+                        backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                        borderWidth: 2.5,
+                        pointRadius: 4,
+                        pointHoverRadius: 6,
+                        tension: 0.25,
+                        spanGaps: true,
+                        fill: true
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: { position: 'top', align: 'end' },
+                    tooltip: {
+                        callbacks: {
+                            label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y !== null ? this.fmtDec(ctx.parsed.y) + ' ฿' : '-'}`
+                        }
+                    }
+                },
+                scales: {
+                    x: { grid: { display: false } },
+                    y: {
+                        grid: { borderDash: [5, 5] },
+                        beginAtZero: false,
+                        ticks: { callback: (val) => this.fmtNum(val) + ' ฿' }
+                    }
+                }
+            }
+        });
+    },
+
+    selectProductForChart: function(productName) {
+        const prodEl = document.getElementById('price-product');
+        if (prodEl) {
+            prodEl.value = productName;
+            this.renderPriceChart();
+        }
+    },
+
+    renderPriceRankings: function(selectedYear, selectedMonth, selectedCat, mode) {
+        const profitEl = document.getElementById('top-profit-list');
+        const salesEl = document.getElementById('top-sales-list');
+        if (!profitEl || !salesEl) return;
+
+        const stats = {};
+        this.data.forEach(t => {
+            if (!t || !t.date || !t.product || isNaN(t.price) || t.price <= 0) return;
+            if (selectedCat !== 'all' && t.category !== selectedCat) return;
+
+            const d = new Date(t.date);
+            if (isNaN(d.getTime())) return;
+            if (selectedYear !== 'all' && d.getFullYear() != selectedYear) return;
+            if (mode === 'month' && d.getMonth() !== selectedMonth) return;
+
+            if (!stats[t.product]) {
+                stats[t.product] = {
+                    product: t.product,
+                    unit: t.unit || 'กก.',
+                    buySum: 0,
+                    buyCnt: 0,
+                    sellSum: 0,
+                    sellCnt: 0,
+                    sellQty: 0,
+                    sellTotal: 0
+                };
+            }
+            if (t.type === 'ซื้อ') {
+                stats[t.product].buySum += t.price;
+                stats[t.product].buyCnt += 1;
+            } else if (t.type === 'ขาย') {
+                stats[t.product].sellSum += t.price;
+                stats[t.product].sellCnt += 1;
+                stats[t.product].sellQty += (t.quantity || 0);
+                stats[t.product].sellTotal += Math.round(t.total || (t.price * (t.quantity || 0)));
+            }
+        });
+
+        const profitList = Object.values(stats)
+            .filter(s => s.buyCnt > 0 && s.sellCnt > 0)
+            .map(s => {
+                const avgBuy = s.buySum / s.buyCnt;
+                const avgSell = s.sellSum / s.sellCnt;
+                const spread = avgSell - avgBuy;
+                const estProfit = Math.round(spread * s.sellQty);
+                return { ...s, avgBuy, avgSell, spread, estProfit };
+            })
+            .sort((a, b) => b.estProfit - a.estProfit)
+            .slice(0, 5);
+
+        const salesList = Object.values(stats)
+            .filter(s => s.sellCnt > 0 && s.sellTotal > 0)
+            .map(s => ({
+                ...s,
+                avgSell: s.sellSum / s.sellCnt
+            }))
+            .sort((a, b) => b.sellTotal - a.sellTotal)
+            .slice(0, 5);
+
+        const emptyProfitHtml = `<div class="text-center text-slate-400 text-xs py-6">ต้องมีทั้งรายการซื้อและขายในช่วงเวลานี้</div>`;
+        const emptySalesHtml = `<div class="text-center text-slate-400 text-xs py-6">ยังไม่มีรายการขายในช่วงเวลานี้</div>`;
+
+        profitEl.innerHTML = profitList.length ? profitList.map((item, i) => {
+            const safeProd = item.product.replace(/'/g, "\\'").replace(/"/g, '"');
+            return `
+            <button type="button" onclick="app.selectProductForChart('${safeProd}')"
+                class="w-full flex items-center justify-between p-2.5 rounded-xl border border-slate-100 hover:border-indigo-200 hover:bg-indigo-50/40 transition text-left">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="w-6 h-6 rounded-full ${i === 0 ? 'bg-amber-400 text-white' : 'bg-slate-100 text-slate-600'} text-xs font-bold flex items-center justify-center shrink-0">${i + 1}</span>
+                    <div class="min-w-0">
+                        <div class="font-bold text-slate-800 text-xs md:text-sm truncate">${item.product}</div>
+                        <div class="text-[10px] text-slate-400">ขายไป ${this.fmtNum(Math.round(item.sellQty))} ${item.unit} • ส่วนต่าง ${item.spread >= 0 ? '+' : ''}${this.fmtDec(item.spread)} ฿</div>
+                    </div>
+                </div>
+                <div class="text-right shrink-0 pl-2">
+                    <div class="font-extrabold text-sm ${item.estProfit >= 0 ? 'text-indigo-600' : 'text-rose-500'}">${item.estProfit >= 0 ? '+' : ''}${this.fmtNum(item.estProfit)} ฿</div>
+                </div>
+            </button>`;
+        }).join('') : emptyProfitHtml;
+
+        salesEl.innerHTML = salesList.length ? salesList.map((item, i) => {
+            const safeProd = item.product.replace(/'/g, "\\'").replace(/"/g, '"');
+            return `
+            <button type="button" onclick="app.selectProductForChart('${safeProd}')"
+                class="w-full flex items-center justify-between p-2.5 rounded-xl border border-slate-100 hover:border-emerald-200 hover:bg-emerald-50/40 transition text-left">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="w-6 h-6 rounded-full ${i === 0 ? 'bg-emerald-500 text-white' : 'bg-slate-100 text-slate-600'} text-xs font-bold flex items-center justify-center shrink-0">${i + 1}</span>
+                    <div class="min-w-0">
+                        <div class="font-bold text-slate-800 text-xs md:text-sm truncate">${item.product}</div>
+                        <div class="text-[10px] text-slate-400">ขายไป ${this.fmtNum(Math.round(item.sellQty))} ${item.unit} (${this.fmtNum(item.sellCnt)} ครั้ง) • เฉลี่ย ${this.fmtDec(item.avgSell)} ฿</div>
+                    </div>
+                </div>
+                <div class="text-right shrink-0 pl-2">
+                    <div class="font-extrabold text-sm text-emerald-600">${this.fmtNum(item.sellTotal)} ฿</div>
+                </div>
+            </button>`;
+        }).join('') : emptySalesHtml;
+    },
+
     switchView: function(viewId) {
         document.querySelectorAll('.view-section').forEach(el => el.classList.add('hidden'));
         const target = document.getElementById('view-' + viewId);
 
-        if (target) target.classList.remove('hidden'); 
+        if (target) target.classList.remove('hidden');
 
-        document.querySelectorAll('.nav-item').forEach(el => { 
-            el.classList.remove('bg-white/10', 'text-white'); 
-            el.classList.add('text-slate-300'); 
+        document.querySelectorAll('.nav-item').forEach(el => {
+            el.classList.remove('bg-white/10', 'text-white');
+            el.classList.add('text-slate-300');
         });
 
         const activeNav = document.getElementById('nav-' + viewId);
-        if (activeNav) { 
-            activeNav.classList.add('bg-white/10', 'text-white'); 
-            activeNav.classList.remove('text-slate-300'); 
+        if (activeNav) {
+            activeNav.classList.add('bg-white/10', 'text-white');
+            activeNav.classList.remove('text-slate-300');
         }
 
-        if (viewId === 'dashboard') { 
-            if (target) target.classList.remove('opacity-0'); 
-            this.renderDashboard(); 
+        if (viewId === 'dashboard') {
+            if (target) target.classList.remove('opacity-0');
+            this.renderDashboard();
+        } else if (viewId === 'price-chart') {
+            this.renderPriceChart();
         }
     },
 
     renderDashboard: function() {
-        const yEl = document.getElementById('dash-year'); 
-        const mEl = document.getElementById('dash-month'); 
-        const dDropEl = document.getElementById('dash-day'); 
-        const wEl = document.getElementById('dash-week'); 
-        const dSingleEl = document.getElementById('dash-single-date'); 
-        const dStartEl = document.getElementById('dash-date-start'); 
+        const yEl = document.getElementById('dash-year');
+        const mEl = document.getElementById('dash-month');
+        const dDropEl = document.getElementById('dash-day');
+        const wEl = document.getElementById('dash-week');
+        const dSingleEl = document.getElementById('dash-single-date');
+        const dStartEl = document.getElementById('dash-date-start');
         const dEndEl = document.getElementById('dash-date-end');
 
         if (!yEl || !mEl || !wEl) return;
 
-        const y = yEl.value; 
-        const m = mEl.value; 
-        const dDrop = dDropEl ? dDropEl.value : 'all'; 
+        const y = yEl.value;
+        const m = mEl.value;
+        const dDrop = dDropEl ? dDropEl.value : 'all';
         const w = wEl.value;
 
         const dSingle = dSingleEl && dSingleEl.value ? dSingleEl.value : null;
         const dStart = dStartEl && dStartEl.value ? dStartEl.value : null;
         const dEnd = dEndEl && dEndEl.value ? dEndEl.value : null;
+        const hasExactDateFilter = Boolean(dSingle || dStart || dEnd);
 
         const filtered = this.data.filter(t => {
             if (!t || !t.date) return false;
-            const d = new Date(t.date); 
-            if (isNaN(d.getTime())) return false; 
+            const d = new Date(t.date);
+            if (isNaN(d.getTime())) return false;
 
             const yearStr = d.getFullYear();
             const monthStr = String(d.getMonth() + 1).padStart(2, '0');
             const dayStr = String(d.getDate()).padStart(2, '0');
             const dateStr = `${yearStr}-${monthStr}-${dayStr}`;
 
-            if (dSingle && dateStr !== dSingle) return false; 
-            if (dStart && dateStr < dStart) return false; 
-            if (dEnd && dateStr > dEnd) return false;
+            if (hasExactDateFilter) {
+                if (dSingle && dateStr !== dSingle) return false;
+                if (dStart && dateStr < dStart) return false;
+                if (dEnd && dateStr > dEnd) return false;
+                return true;
+            }
 
-            const matchY = y === 'all' || d.getFullYear() == y; 
-            const matchM = m === 'all' || d.getMonth() == m; 
-            const matchD = dDrop === 'all' || d.getDate() == dDrop; 
+            const matchY = y === 'all' || d.getFullYear() == y;
+            const matchM = m === 'all' || d.getMonth() == m;
+            const matchD = dDrop === 'all' || d.getDate() == dDrop;
             const matchW = w === 'all' || this.getWeekOfMonth(d) == w;
 
             return matchY && matchM && matchD && matchW;
@@ -346,34 +890,34 @@ const app = {
         const totalCost = filtered.filter(t => t.type === 'ซื้อ').reduce((s, t) => s + Math.round(t.total || 0), 0);
         const profit = totalSales - totalCost;
 
-        document.getElementById('kpi-sales').textContent = Math.round(totalSales).toLocaleString() + ' ฿'; 
-        document.getElementById('kpi-cost').textContent = Math.round(totalCost).toLocaleString() + ' ฿'; 
+        document.getElementById('kpi-sales').textContent = Math.round(totalSales).toLocaleString() + ' ฿';
+        document.getElementById('kpi-cost').textContent = Math.round(totalCost).toLocaleString() + ' ฿';
         document.getElementById('kpi-profit').textContent = Math.round(profit).toLocaleString() + ' ฿';
 
-        let profitPercent = 0; 
-        if (totalSales > 0) { 
-            profitPercent = Math.max(0, Math.min(100, (profit / totalSales) * 100)); 
+        let profitPercent = 0;
+        if (totalSales > 0) {
+            profitPercent = Math.max(0, Math.min(100, (profit / totalSales) * 100));
         }
 
-        const profitBar = document.getElementById('profit-bar'); 
-        if (profitBar) { 
-            profitBar.style.width = profitPercent + '%'; 
+        const profitBar = document.getElementById('profit-bar');
+        if (profitBar) {
+            profitBar.style.width = profitPercent + '%';
         }
 
         const recentTable = document.getElementById('dashboard-recent-table');
-        const recentItems = [...filtered].sort((a, b) => { 
+        const recentItems = [...filtered].sort((a, b) => {
             const timeA = a.date ? new Date(a.date).getTime() : 0;
             const timeB = b.date ? new Date(b.date).getTime() : 0;
-            if (timeA !== timeB) return timeB - timeA; 
-            return Number(b.id) - Number(a.id); 
+            if (timeA !== timeB) return timeB - timeA;
+            return Number(b.id) - Number(a.id);
         }).slice(0, 5);
 
-        if (recentItems.length === 0) { 
-            recentTable.innerHTML = `<tr class="block md:table-row"><td colspan="4" class="p-6 text-center text-slate-400 block md:table-cell">ยังไม่มีรายการในช่วงนี้</td></tr>`; 
+        if (recentItems.length === 0) {
+            recentTable.innerHTML = `<tr class="block md:table-row"><td colspan="4" class="p-6 text-center text-slate-400 block md:table-cell">ยังไม่มีรายการในช่วงนี้</td></tr>`;
         } else {
             recentTable.innerHTML = recentItems.map(t => {
-                const badge = t.type === 'ขาย' 
-                    ? `<span class="bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded text-[10px] font-bold">ขาย</span>` 
+                const badge = t.type === 'ขาย'
+                    ? `<span class="bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded text-[10px] font-bold">ขาย</span>`
                     : `<span class="bg-rose-100 text-rose-700 px-2 py-0.5 rounded text-[10px] font-bold">ซื้อ</span>`;
 
                 let dateStr = '-';
@@ -398,13 +942,13 @@ const app = {
                                 <div class="font-bold text-sm text-slate-800 truncate">${t.product || '-'}</div>
                                 <div class="text-[10px] text-slate-400 mb-1 truncate">${t.category || '-'}</div>
                                 <div class="flex items-center gap-1 text-[9px] text-slate-500">
-                                    <i class="fa-regular fa-clock"></i> ${dateStr} ${timeStr} 
+                                    <i class="fa-regular fa-clock"></i> ${dateStr} ${timeStr}
                                 </div>
                                 <div class="text-[9px] font-bold text-indigo-500 mt-0.5">${refId}</div>
                             </div>
                             <div class="flex flex-col items-center justify-center px-2 border-x border-slate-100 min-w-[75px] shrink-0">
                                 <div class="mb-1">${badge}</div>
-                                <div class="text-[10px] text-slate-500 whitespace-nowrap">${(t.price || 0).toLocaleString()} x ${t.quantity || 0}</div>
+                                <div class="text-[10px] text-slate-500 whitespace-nowrap">${(t.price || 0).toLocaleString()} x ${(t.quantity || 0).toLocaleString()}</div>
                                 <div class="text-[9px] text-slate-400">${t.unit || ''}</div>
                             </div>
                             <div class="flex flex-col items-end justify-center pl-2 min-w-[70px] shrink-0">
@@ -425,31 +969,31 @@ const app = {
             `}).join('');
         }
 
-        this.renderCharts(filtered);
+        this.renderCharts(filtered, hasExactDateFilter);
     },
 
-    renderCharts: function(data) {
+    renderCharts: function(data, hasExactDateFilter = false) {
         const ctxTrend = document.getElementById('chart-trend').getContext('2d');
         const emptyTrend = document.getElementById('empty-trend');
-        if (this.charts.trend) { 
-            this.charts.trend.destroy(); 
+        if (this.charts.trend) {
+            this.charts.trend.destroy();
         }
 
         const groupedData = {};
         let hasTrendData = false;
+        const isYearView = !hasExactDateFilter && document.getElementById('dash-month').value === 'all';
         data.forEach(t => {
             if (!t || !t.date) return;
             const d = new Date(t.date);
             if (isNaN(d.getTime())) return;
-            
+
             hasTrendData = true;
-            const isYearView = document.getElementById('dash-month').value === 'all';
-            const key = isYearView 
-                ? `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}` 
+            const key = isYearView
+                ? `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}`
                 : `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}-${d.getDate().toString().padStart(2, '0')}`;
 
             if (!groupedData[key]) groupedData[key] = { sales: 0, cost: 0 };
-            if (t.type === 'ขาย') { groupedData[key].sales += Math.round(t.total || 0); } 
+            if (t.type === 'ขาย') { groupedData[key].sales += Math.round(t.total || 0); }
             if (t.type === 'ซื้อ') { groupedData[key].cost += Math.round(t.total || 0); }
         });
 
@@ -461,41 +1005,41 @@ const app = {
             if (emptyTrend) emptyTrend.classList.add('hidden');
 
             const sortedKeys = Object.keys(groupedData).sort();
-            const labels = sortedKeys.map(k => { 
-                const parts = k.split('-'); 
-                return parts.length === 3 ? `${parts[2]}/${parts[1]}` : `${parts[1]}/${parts[0]}`; 
+            const labels = sortedKeys.map(k => {
+                const parts = k.split('-');
+                return parts.length === 3 ? `${parts[2]}/${parts[1]}` : `${parts[1]}/${parts[0]}`;
             });
 
             this.charts.trend = new Chart(ctxTrend, {
                 type: 'bar',
-                data: { 
-                    labels: labels, 
-                    datasets: [ 
-                        { label: 'รายได้', data: sortedKeys.map(k => groupedData[k].sales), backgroundColor: '#4f46e5', borderRadius: 4 }, 
-                        { label: 'รายจ่าย', data: sortedKeys.map(k => groupedData[k].cost), backgroundColor: '#f43f5e', borderRadius: 4 } 
-                    ] 
+                data: {
+                    labels: labels,
+                    datasets: [
+                        { label: 'รายได้', data: sortedKeys.map(k => groupedData[k].sales), backgroundColor: '#4f46e5', borderRadius: 4 },
+                        { label: 'รายจ่าย', data: sortedKeys.map(k => groupedData[k].cost), backgroundColor: '#f43f5e', borderRadius: 4 }
+                    ]
                 },
-                options: { 
-                    responsive: true, 
-                    maintainAspectRatio: false, 
-                    interaction: { mode: 'index', intersect: false }, 
-                    plugins: { legend: { position: 'top', align: 'end' } }, 
-                    scales: { x: { grid: { display: false } }, y: { grid: { borderDash: [5, 5] }, beginAtZero: true } } 
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    interaction: { mode: 'index', intersect: false },
+                    plugins: { legend: { position: 'top', align: 'end' } },
+                    scales: { x: { grid: { display: false } }, y: { grid: { borderDash: [5, 5] }, beginAtZero: true } }
                 }
             });
         }
 
         const ctxCat = document.getElementById('chart-category').getContext('2d');
         const emptyCat = document.getElementById('empty-cat');
-        if (this.charts.cat) { 
-            this.charts.cat.destroy(); 
+        if (this.charts.cat) {
+            this.charts.cat.destroy();
         }
 
-        const productSales = {}; 
+        const productSales = {};
         let hasCatData = false;
-        data.filter(t => t && t.type === 'ขาย').forEach(t => { 
+        data.filter(t => t && t.type === 'ขาย').forEach(t => {
             if (t.product) {
-                productSales[t.product] = (productSales[t.product] || 0) + Math.round(t.total || 0); 
+                productSales[t.product] = (productSales[t.product] || 0) + Math.round(t.total || 0);
                 hasCatData = true;
             }
         });
@@ -510,80 +1054,81 @@ const app = {
             const topProducts = Object.entries(productSales).sort((a, b) => b[1] - a[1]).slice(0, 5);
 
             this.charts.cat = new Chart(ctxCat, {
-                type: 'doughnut', 
-                data: { 
-                    labels: topProducts.map(p => p[0]), 
-                    datasets: [{ data: topProducts.map(p => p[1]), backgroundColor: ['#4f46e5', '#f43f5e', '#0ea5e9', '#8b5cf6', '#10b981'], borderWidth: 0 }] 
+                type: 'doughnut',
+                data: {
+                    labels: topProducts.map(p => p[0]),
+                    datasets: [{ data: topProducts.map(p => p[1]), backgroundColor: ['#4f46e5', '#f43f5e', '#0ea5e9', '#8b5cf6', '#10b981'], borderWidth: 0 }]
                 },
-                options: { 
-                    responsive: true, 
-                    maintainAspectRatio: false, 
-                    cutout: '70%', 
-                    plugins: { legend: { position: 'right' } } 
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    cutout: '70%',
+                    plugins: { legend: { position: 'right' } }
                 }
             });
         }
     },
 
     filterType: function(type) {
-        this.currentTab = type; 
+        this.currentTab = type;
         this.currentPage = 1;
 
-        ['all', 'buy', 'sell'].forEach(t => { 
-            let btnId = 'tab-all'; 
-            if (t === 'buy') btnId = 'tab-buy'; 
-            if (t === 'sell') btnId = 'tab-sell'; 
-            const btn = document.getElementById(btnId); 
-            if (btn) { 
-                btn.className = "flex-1 md:flex-none px-3 md:px-5 py-2 md:py-2 rounded-md font-medium transition text-slate-500 hover:bg-slate-50"; 
-            } 
+        ['all', 'buy', 'sell'].forEach(t => {
+            let btnId = 'tab-all';
+            if (t === 'buy') btnId = 'tab-buy';
+            if (t === 'sell') btnId = 'tab-sell';
+            const btn = document.getElementById(btnId);
+            if (btn) {
+                btn.className = "flex-1 md:flex-none px-3 md:px-5 py-2 md:py-2 rounded-md font-medium transition text-slate-500 hover:bg-slate-50";
+            }
         });
 
-        let activeId = 'tab-all'; 
-        if (type === 'ซื้อ') activeId = 'tab-buy'; 
+        let activeId = 'tab-all';
+        if (type === 'ซื้อ') activeId = 'tab-buy';
         if (type === 'ขาย') activeId = 'tab-sell';
 
-        const activeBtn = document.getElementById(activeId); 
-        if (activeBtn) { 
-            activeBtn.className = "flex-1 md:flex-none px-3 md:px-5 py-2 md:py-2 rounded-md font-medium transition bg-slate-800 text-white shadow"; 
+        const activeBtn = document.getElementById(activeId);
+        if (activeBtn) {
+            activeBtn.className = "flex-1 md:flex-none px-3 md:px-5 py-2 md:py-2 rounded-md font-medium transition bg-slate-800 text-white shadow";
         }
 
         this.applyFilters();
     },
 
     sortData: function(col) {
-        if (this.sortCol === col) { 
-            this.sortAsc = !this.sortAsc; 
-        } else { 
-            this.sortCol = col; 
-            this.sortAsc = false; 
+        if (this.sortCol === col) {
+            this.sortAsc = !this.sortAsc;
+        } else {
+            this.sortCol = col;
+            this.sortAsc = false;
         }
         this.applyFilters();
     },
 
     applyFilters: function() {
-        const searchEl = document.getElementById('search-input'); 
-        const yEl = document.getElementById('filter-year'); 
-        const mEl = document.getElementById('filter-month'); 
-        const dDropEl = document.getElementById('filter-day'); 
-        const wEl = document.getElementById('filter-week'); 
-        const dSingleEl = document.getElementById('filter-single-date'); 
-        const dStartEl = document.getElementById('filter-date-start'); 
+        const searchEl = document.getElementById('search-input');
+        const yEl = document.getElementById('filter-year');
+        const mEl = document.getElementById('filter-month');
+        const dDropEl = document.getElementById('filter-day');
+        const wEl = document.getElementById('filter-week');
+        const dSingleEl = document.getElementById('filter-single-date');
+        const dStartEl = document.getElementById('filter-date-start');
         const dEndEl = document.getElementById('filter-date-end');
 
-        const search = searchEl ? searchEl.value.toLowerCase() : ''; 
-        const y = yEl ? yEl.value : 'all'; 
-        const m = mEl ? mEl.value : 'all'; 
-        const dDrop = dDropEl ? dDropEl.value : 'all'; 
+        const search = searchEl ? searchEl.value.toLowerCase() : '';
+        const y = yEl ? yEl.value : 'all';
+        const m = mEl ? mEl.value : 'all';
+        const dDrop = dDropEl ? dDropEl.value : 'all';
         const w = wEl ? wEl.value : 'all';
 
         const dSingle = dSingleEl && dSingleEl.value ? dSingleEl.value : null;
         const dStart = dStartEl && dStartEl.value ? dStartEl.value : null;
         const dEnd = dEndEl && dEndEl.value ? dEndEl.value : null;
+        const hasExactDateFilter = Boolean(dSingle || dStart || dEnd);
 
         let temp = this.data.filter(t => {
             if (!t) return false;
-            
+
             const prodStr = t.product ? String(t.product).toLowerCase() : '';
             const catStr = t.category ? String(t.category).toLowerCase() : '';
             const matchSearch = prodStr.includes(search) || catStr.includes(search);
@@ -591,7 +1136,7 @@ const app = {
 
             if (!t.date) return matchSearch && matchTab;
 
-            const d = new Date(t.date); 
+            const d = new Date(t.date);
             if (isNaN(d.getTime())) return matchSearch && matchTab;
 
             const yearStr = d.getFullYear();
@@ -599,60 +1144,63 @@ const app = {
             const dayStr = String(d.getDate()).padStart(2, '0');
             const dateStr = `${yearStr}-${monthStr}-${dayStr}`;
 
-            if (dSingle && dateStr !== dSingle) return false; 
-            if (dStart && dateStr < dStart) return false; 
-            if (dEnd && dateStr > dEnd) return false;
+            if (hasExactDateFilter) {
+                if (dSingle && dateStr !== dSingle) return false;
+                if (dStart && dateStr < dStart) return false;
+                if (dEnd && dateStr > dEnd) return false;
+                return matchSearch && matchTab;
+            }
 
-            const matchY = y === 'all' || d.getFullYear() == y; 
-            const matchM = m === 'all' || d.getMonth() == m; 
-            const matchD = dDrop === 'all' || d.getDate() == dDrop; 
+            const matchY = y === 'all' || d.getFullYear() == y;
+            const matchM = m === 'all' || d.getMonth() == m;
+            const matchD = dDrop === 'all' || d.getDate() == dDrop;
             const matchW = w === 'all' || this.getWeekOfMonth(d) == w;
 
             return matchSearch && matchTab && matchY && matchM && matchD && matchW;
         });
 
         temp.sort((a, b) => {
-            if (this.sortCol === 'date') { 
+            if (this.sortCol === 'date') {
                 const timeA = a.date ? new Date(a.date).getTime() : 0;
                 const timeB = b.date ? new Date(b.date).getTime() : 0;
-                if (timeA !== timeB) { 
-                    return this.sortAsc ? timeA - timeB : timeB - timeA; 
+                if (timeA !== timeB) {
+                    return this.sortAsc ? timeA - timeB : timeB - timeA;
                 }
-                return this.sortAsc ? Number(a.id) - Number(b.id) : Number(b.id) - Number(a.id); 
+                return this.sortAsc ? Number(a.id) - Number(b.id) : Number(b.id) - Number(a.id);
             }
 
-            let vA = a[this.sortCol]; 
+            let vA = a[this.sortCol];
             let vB = b[this.sortCol];
 
-            if (typeof vA === 'string') vA = vA.toLowerCase(); 
+            if (typeof vA === 'string') vA = vA.toLowerCase();
             if (typeof vB === 'string') vB = vB.toLowerCase();
 
-            if (vA < vB) return this.sortAsc ? -1 : 1; 
-            if (vA > vB) return this.sortAsc ? 1 : -1; 
+            if (vA < vB) return this.sortAsc ? -1 : 1;
+            if (vA > vB) return this.sortAsc ? 1 : -1;
             return Number(b.id) - Number(a.id);
         });
 
-        this.filteredData = temp; 
+        this.filteredData = temp;
         this.renderTable();
     },
 
     renderTable: function() {
-        const tbody = document.getElementById('table-transactions'); 
-        if (!tbody) return; 
+        const tbody = document.getElementById('table-transactions');
+        if (!tbody) return;
         tbody.innerHTML = '';
 
-        const start = (this.currentPage - 1) * this.rowsPerPage; 
+        const start = (this.currentPage - 1) * this.rowsPerPage;
         const pageData = this.filteredData.slice(start, start + this.rowsPerPage);
 
-        if (pageData.length === 0) { 
-            tbody.innerHTML = `<tr class="block md:table-row"><td colspan="7" class="p-8 text-center text-slate-400 block md:table-cell">ไม่พบข้อมูล</td></tr>`; 
-            this.renderPagination(0); 
-            return; 
+        if (pageData.length === 0) {
+            tbody.innerHTML = `<tr class="block md:table-row"><td colspan="7" class="p-8 text-center text-slate-400 block md:table-cell">ไม่พบข้อมูล</td></tr>`;
+            this.renderPagination(0);
+            return;
         }
 
         pageData.forEach(t => {
-            const badge = t.type === 'ขาย' 
-                ? `<span class="bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded text-[10px] font-bold">ขาย</span>` 
+            const badge = t.type === 'ขาย'
+                ? `<span class="bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded text-[10px] font-bold">ขาย</span>`
                 : `<span class="bg-rose-100 text-rose-700 px-2 py-0.5 rounded text-[10px] font-bold">ซื้อ</span>`;
 
             let dateStr = '-';
@@ -669,7 +1217,7 @@ const app = {
 
             const displayTotal = Math.round(t.total || 0);
 
-            const tr = document.createElement('tr'); 
+            const tr = document.createElement('tr');
             tr.className = "block md:table-row bg-white border border-slate-200 md:border-b md:border-slate-100 md:border-x-0 md:border-t-0 rounded-lg md:rounded-none mb-3 md:mb-0 shadow-sm md:shadow-none hover:bg-slate-50 transition";
 
             tr.innerHTML = `
@@ -679,14 +1227,14 @@ const app = {
                             <div class="font-bold text-sm text-slate-800 truncate">${t.product || '-'}</div>
                             <div class="text-[10px] text-slate-400 mb-1 truncate">${t.category || '-'}</div>
                             <div class="flex items-center gap-1 text-[9px] text-slate-500">
-                                <i class="fa-regular fa-clock"></i> ${dateStr} ${timeStr} 
+                                <i class="fa-regular fa-clock"></i> ${dateStr} ${timeStr}
                             </div>
                             <div class="text-[9px] font-bold text-indigo-500 mt-0.5">${refId}</div>
                         </div>
 
                         <div class="flex flex-col items-center justify-center px-2 border-x border-slate-100 min-w-[75px] shrink-0">
                             <div class="mb-1">${badge}</div>
-                            <div class="text-[10px] text-slate-500 whitespace-nowrap">${(t.price || 0).toLocaleString()} x ${t.quantity || 0}</div>
+                            <div class="text-[10px] text-slate-500 whitespace-nowrap">${(t.price || 0).toLocaleString()} x ${(t.quantity || 0).toLocaleString()}</div>
                             <div class="text-[9px] text-slate-400">${t.unit || ''}</div>
                         </div>
 
@@ -711,7 +1259,7 @@ const app = {
                     <div class="text-[10px] md:text-xs text-slate-400">${t.category || '-'}</div>
                 </td>
                 <td class="hidden md:table-cell p-3 md:p-4 text-right">${(t.price || 0).toLocaleString()}</td>
-                <td class="hidden md:table-cell p-3 md:p-4 text-right">${t.quantity || 0} ${t.unit || ''}</td>
+                <td class="hidden md:table-cell p-3 md:p-4 text-right">${(t.quantity || 0).toLocaleString()} ${t.unit || ''}</td>
                 <td class="hidden md:table-cell p-3 md:p-4 text-right font-bold text-slate-700">${displayTotal.toLocaleString()}</td>
                 <td class="hidden md:table-cell p-3 md:p-4 text-center whitespace-nowrap">
                     <button class="text-indigo-500 hover:text-indigo-700 mx-1 p-1.5 bg-indigo-50 rounded-full transition" onclick="app.reprintReceipt(${t.date}, '${t.type}')" title="พิมพ์ใบเสร็จ"><i class="fa-solid fa-print"></i></button>
@@ -726,246 +1274,304 @@ const app = {
     },
 
     renderPagination: function(totalPages) {
-        const div = document.getElementById('pagination'); 
-        if (!div) return; 
+        const div = document.getElementById('pagination');
+        if (!div) return;
 
-        if (totalPages === 0) { 
-            div.innerHTML = ''; 
-            return; 
+        if (totalPages === 0) {
+            div.innerHTML = '';
+            return;
         }
 
         div.innerHTML = `
-            <span>หน้า ${this.currentPage}/${totalPages} (${this.filteredData.length} รายการ)</span>
+            <span>หน้า ${this.fmtNum(this.currentPage)}/${this.fmtNum(totalPages)} (${this.fmtNum(this.filteredData.length)} รายการ)</span>
             <div class="space-x-1">
                 <button onclick="app.changePage(-1)" class="px-3 py-1 border border-slate-200 rounded hover:bg-slate-100 transition" ${this.currentPage === 1 ? 'disabled' : ''}>ก่อนหน้า</button>
                 <button onclick="app.changePage(1)" class="px-3 py-1 border border-slate-200 rounded hover:bg-slate-100 transition" ${this.currentPage >= totalPages ? 'disabled' : ''}>ถัดไป</button>
             </div>`;
     },
 
-    changePage: function(d) { 
-        this.currentPage += d; 
-        this.renderTable(); 
+    changePage: function(d) {
+        this.currentPage += d;
+        this.renderTable();
     },
 
-    getWeekOfMonth: function(date) { 
-        return Math.ceil(new Date(date).getDate() / 7); 
+    getWeekOfMonth: function(date) {
+        return Math.ceil(new Date(date).getDate() / 7);
     },
 
     openMultiModal: function() {
-        document.getElementById('modal-multi').classList.remove('hidden'); 
+        document.getElementById('modal-multi').classList.remove('hidden');
         document.getElementById('multi-items-body').innerHTML = '';
+        const emptyState = document.getElementById('multi-empty-state');
+        if (emptyState) emptyState.classList.remove('hidden');
 
-        const typeSelect = document.getElementById('multi-type'); 
+        this.quickCategory = 'all';
+        const searchBox = document.getElementById('quick-pick-search');
+        if (searchBox) searchBox.value = '';
+
+        const typeSelect = document.getElementById('multi-type');
         typeSelect.value = 'ซื้อ';
-        typeSelect.className = "modal-input border border-slate-300 rounded shadow-sm focus:ring-2 focus:ring-indigo-500 outline-none font-bold text-rose-600 w-28 md:w-40";
+        typeSelect.className = "modal-input bg-white/95 border-0 rounded-xl shadow-sm focus:ring-2 focus:ring-indigo-400 outline-none font-bold text-rose-600 w-28 md:w-36";
 
-        typeSelect.onchange = function() { 
-            if (this.value === 'ขาย') { 
-                this.className = "modal-input border border-slate-300 rounded shadow-sm focus:ring-2 focus:ring-indigo-500 outline-none font-bold text-emerald-600 w-28 md:w-40"; 
-            } else { 
-                this.className = "modal-input border border-slate-300 rounded shadow-sm focus:ring-2 focus:ring-indigo-500 outline-none font-bold text-rose-600 w-28 md:w-40"; 
-            } 
+        typeSelect.onchange = () => {
+            if (typeSelect.value === 'ขาย') {
+                typeSelect.className = "modal-input bg-white/95 border-0 rounded-xl shadow-sm focus:ring-2 focus:ring-indigo-400 outline-none font-bold text-emerald-600 w-28 md:w-36";
+            } else {
+                typeSelect.className = "modal-input bg-white/95 border-0 rounded-xl shadow-sm focus:ring-2 focus:ring-indigo-400 outline-none font-bold text-rose-600 w-28 md:w-36";
+            }
+            this.renderQuickPick();
         };
 
-        this.addMultiRow(); 
-        this.updateInfoDashboard(null); 
-        document.getElementById('multi-grand-total').textContent = '0';
+        this.renderQuickPickCats();
+        this.renderQuickPick();
+        this.updateInfoDashboard(null);
+        this.calcMultiTotal();
 
-        const dateInput = document.getElementById('multi-date'); 
-        if (dateInput) { 
-            dateInput.valueAsDate = new Date(); 
+        const dateInput = document.getElementById('multi-date');
+        if (dateInput) {
+            dateInput.valueAsDate = new Date();
         }
     },
 
-    closeMultiModal: function() { 
-        document.getElementById('modal-multi').classList.add('hidden'); 
+    closeMultiModal: function() {
+        document.getElementById('modal-multi').classList.add('hidden');
     },
 
-    createInputHTML: function(type, rowId) {
-        const ph = type === 'cat' ? 'หมวดหมู่' : 'พิมพ์เพื่อค้นหา...';
-        return `<input type="text" name="${type}" class="modal-input w-full border border-slate-300 rounded-lg md:rounded outline-none bg-slate-50 md:bg-white transition focus:ring-2 focus:ring-indigo-500" placeholder="${ph}" onclick="app.showDropdown(this, '${type}')" oninput="app.filterDropdown(this, '${type}')" onchange="app.handleInputChange(this, '${type}')" autocomplete="off">`;
-    },
-
-    showDropdown: function(input, type) {
-        this.filterDropdown(input, type);
-    },
-
-    filterDropdown: function(input, type) {
-        this.activeInput = input;
-        const dropdown = document.getElementById('global-dropdown');
-        const rect = input.getBoundingClientRect();
-
-        dropdown.style.top = (rect.bottom + 5) + 'px';
-        dropdown.style.left = rect.left + 'px';
-        dropdown.style.width = rect.width + 'px';
-
-        const keyword = input.value.trim().toLowerCase();
-        let items = [];
-
-        if (type === 'cat') {
-            items = this.categories;
-        } else {
-            const row = input.closest('.multi-row');
-            const catVal = row.querySelector('[name="cat"]').value.trim();
-            if (catVal) {
-                const catData = this.data.filter(t => t && t.category === catVal);
-                const pCountsLocal = {};
-                catData.forEach(t => {
-                    if (t.product) pCountsLocal[t.product] = (pCountsLocal[t.product] || 0) + 1;
-                });
-                const productsInCat = [...new Set(catData.filter(t => t.product).map(t => t.product))].sort((a, b) => pCountsLocal[b] - pCountsLocal[a]);
-                items = productsInCat.length > 0 ? productsInCat : this.products;
-            } else {
-                items = this.products;
-            }
+    getCategoryTheme: function(category) {
+        const c = (category || '').toLowerCase();
+        if (c.includes('เหล็ก') || c.includes('สแตนเลส') || c.includes('สังกะสี')) {
+            return { border: 'border-l-slate-500', iconBg: 'bg-slate-100 text-slate-600', icon: 'fa-cubes' };
         }
+        if (c.includes('ทองแดง') || c.includes('ทองเหลือง')) {
+            return { border: 'border-l-amber-500', iconBg: 'bg-amber-100 text-amber-700', icon: 'fa-coins' };
+        }
+        if (c.includes('อลูมิเนียม') || c.includes('กระป๋อง')) {
+            return { border: 'border-l-sky-500', iconBg: 'bg-sky-100 text-sky-600', icon: 'fa-recycle' };
+        }
+        if (c.includes('พลาสติก') || c.includes('ขวดน้ำ')) {
+            return { border: 'border-l-blue-500', iconBg: 'bg-blue-100 text-blue-600', icon: 'fa-bottle-water' };
+        }
+        if (c.includes('แก้ว') || c.includes('เบียร์')) {
+            return { border: 'border-l-emerald-500', iconBg: 'bg-emerald-100 text-emerald-600', icon: 'fa-wine-bottle' };
+        }
+        if (c.includes('กระดาษ') || c.includes('ลัง')) {
+            return { border: 'border-l-orange-400', iconBg: 'bg-orange-100 text-orange-600', icon: 'fa-box-open' };
+        }
+        if (c.includes('สายไฟ') || c.includes('ไฟฟ้า')) {
+            return { border: 'border-l-rose-500', iconBg: 'bg-rose-100 text-rose-600', icon: 'fa-bolt' };
+        }
+        return { border: 'border-l-indigo-500', iconBg: 'bg-indigo-100 text-indigo-600', icon: 'fa-tag' };
+    },
 
+    setQuickCategory: function(cat) {
+        this.quickCategory = cat;
+        this.renderQuickPickCats();
+        this.renderQuickPick();
+    },
+
+    renderQuickPickCats: function() {
+        const container = document.getElementById('quick-pick-cats');
+        if (!container) return;
+
+        const topCats = ['all', ...this.categories.slice(0, 10)];
+        container.innerHTML = topCats.map(cat => {
+            const isActive = (this.quickCategory || 'all') === cat;
+            const label = cat === 'all' ? '⭐ ยอดนิยม' : cat;
+            const safeCat = cat.replace(/'/g, "\\'").replace(/"/g, '"');
+            return `
+            <button type="button" onclick="app.setQuickCategory('${safeCat}')"
+                class="px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
+                    isActive
+                        ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-200'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }">
+                ${label}
+            </button>`;
+        }).join('');
+    },
+
+    getProductMeta: function(productName, currentType) {
+        const history = this.data.filter(t => t && t.product === productName);
+        if (history.length === 0) {
+            return { category: 'อื่นๆ', unit: 'กก.', price: '' };
+        }
+        const latestAny = history[0];
+        const latestByType = history.find(t => t.type === currentType);
+        return {
+            category: latestAny.category || 'อื่นๆ',
+            unit: latestAny.unit || 'กก.',
+            price: latestByType ? latestByType.price : ''
+        };
+    },
+
+    renderQuickPick: function() {
+        const grid = document.getElementById('quick-pick-grid');
+        if (!grid) return;
+
+        const searchEl = document.getElementById('quick-pick-search');
+        const labelEl = document.getElementById('quick-pick-label');
+        const keyword = searchEl ? searchEl.value.trim().toLowerCase() : '';
+        const currentType = document.getElementById('multi-type') ? document.getElementById('multi-type').value : 'ซื้อ';
+        const activeCat = this.quickCategory || 'all';
+
+        let list = [];
         if (keyword) {
-            items = items.filter(item => item && item.toLowerCase().includes(keyword));
-        }
-
-        this.renderDropdownItems(items, type);
-        dropdown.style.display = 'block';
-    },
-
-    renderDropdownItems: function(items, type) {
-        const dropdown = document.getElementById('global-dropdown');
-        let html = `<div class="p-2 border-b border-slate-200 bg-slate-100 text-slate-500 text-xs text-center">พิมพ์ชื่อใหม่ หรือ เลือกจากรายการ</div>`;
-
-        if (items.length === 0) {
-            html += `<div class="p-3 text-indigo-600 font-bold text-sm text-center bg-indigo-50"><i class="fa-solid fa-check-circle"></i> ใช้ชื่อใหม่ที่พิมพ์ได้เลย</div>`;
+            list = this.products.filter(p => {
+                const meta = this.getProductMeta(p, currentType);
+                return p.toLowerCase().includes(keyword) || meta.category.toLowerCase().includes(keyword);
+            });
+            if (labelEl) labelEl.textContent = `พบ ${list.length} รายการ`;
+        } else if (activeCat !== 'all') {
+            list = this.products.filter(p => this.getProductMeta(p, currentType).category === activeCat);
+            if (labelEl) labelEl.textContent = `${activeCat} (${list.length})`;
         } else {
-            html += items.map(item => `<div class="dropdown-item text-sm py-3 md:py-2" onclick="app.selectItem('${item.replace(/'/g, "\\'")}', '${type}')">${item}</div>`).join('');
+            list = this.products.slice(0, 25);
+            if (labelEl) labelEl.textContent = `สินค้าประจำ (${list.length})`;
         }
-        dropdown.innerHTML = html;
+
+        let html = list.map(prod => {
+            const meta = this.getProductMeta(prod, currentType);
+            const theme = this.getCategoryTheme(meta.category);
+            const safeProd = prod.replace(/'/g, "\\'").replace(/"/g, '"');
+            const priceText = meta.price !== '' ? `${Number(meta.price).toLocaleString()} ฿/${meta.unit}` : `-`;
+            return `
+            <button type="button" onclick="app.quickAddProduct('${safeProd}')"
+                class="bg-white hover:bg-indigo-50/40 active:scale-[0.97] border border-slate-200/90 border-l-4 ${theme.border} rounded-2xl p-3 text-left shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all flex flex-col justify-between min-h-[82px] group">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="font-bold text-slate-800 text-xs md:text-sm leading-snug line-clamp-2 group-hover:text-indigo-700">${prod}</div>
+                    <div class="w-7 h-7 rounded-lg ${theme.iconBg} flex items-center justify-center shrink-0 text-xs">
+                        <i class="fa-solid ${theme.icon}"></i>
+                    </div>
+                </div>
+                <div class="flex justify-between items-center mt-2 gap-1 pt-1.5 border-t border-slate-100">
+                    <span class="text-[10px] text-slate-400 font-medium truncate">${meta.category}</span>
+                    <span class="text-[11px] font-bold ${currentType === 'ขาย' ? 'text-emerald-700 bg-emerald-50 border border-emerald-200/60' : 'text-indigo-700 bg-indigo-50 border border-indigo-200/60'} px-2 py-0.5 rounded-lg shrink-0">${priceText}</span>
+                </div>
+            </button>`;
+        }).join('');
+
+        if (keyword && !list.some(p => p.toLowerCase() === keyword)) {
+            const rawKeyword = searchEl.value.trim();
+            const safeNew = rawKeyword.replace(/'/g, "\\'").replace(/"/g, '"');
+            html += `
+            <button type="button" onclick="app.quickAddProduct('${safeNew}')"
+                class="bg-indigo-50/80 hover:bg-indigo-100 active:scale-95 border-2 border-dashed border-indigo-300 rounded-2xl p-3 text-center transition-all flex flex-col items-center justify-center min-h-[82px] text-indigo-700">
+                <i class="fa-solid fa-plus-circle text-xl mb-1"></i>
+                <span class="text-xs font-bold line-clamp-1">เพิ่ม "${rawKeyword}"</span>
+            </button>`;
+        }
+
+        grid.innerHTML = html || `<div class="col-span-full text-center text-slate-400 py-8 text-sm">ไม่พบสินค้า</div>`;
     },
 
-    handleInputChange: function(input, type) {
-        if (type === 'prod') {
-            const val = input.value.trim();
-            if (val) {
-                this.updateInfoDashboard(val);
-                const row = input.closest('.multi-row');
-                const history = this.data.find(t => t && t.product === val);
+    quickAddProduct: function(productName) {
+        const row = this.addMultiRow(productName);
+        this.updateInfoDashboard(productName);
 
-                if (history) {
-                    const catInput = row.querySelector('[name="cat"]');
-                    if (catInput && !catInput.value) catInput.value = history.category || '';
+        const scrollArea = document.getElementById('multi-scroll-area');
+        if (scrollArea) scrollArea.scrollTop = scrollArea.scrollHeight;
 
-                    const unitInput = row.querySelector('[name="unit"]');
-                    if (unitInput && !unitInput.value) unitInput.value = history.unit || 'ชิ้น';
-
-                    const currentType = document.getElementById('multi-type').value;
-                    const priceInput = row.querySelector('[name="price"]');
-                    if (priceInput && !priceInput.value) {
-                        const lastRecord = this.data.filter(t => t && t.product === val && t.type === currentType).sort((a, b) => {
-                            const timeA = a.date ? new Date(a.date).getTime() : 0;
-                            const timeB = b.date ? new Date(b.date).getTime() : 0;
-                            return timeB - timeA;
-                        })[0];
-                        if (lastRecord) {
-                            priceInput.value = lastRecord.price;
-                            this.calcMultiTotal();
-                        }
-                    }
-                }
-            } else {
-                this.updateInfoDashboard(null);
-            }
+        const qtyInput = row.querySelector('[name="qty"]');
+        if (qtyInput) {
+            qtyInput.focus();
+            qtyInput.select();
         }
     },
 
-    selectItem: function(val, type) {
-        if (!this.activeInput) return;
+    addMultiRow: function(productName = '') {
+        const tbody = document.getElementById('multi-items-body');
+        const emptyState = document.getElementById('multi-empty-state');
+        if (emptyState) emptyState.classList.add('hidden');
 
-        this.activeInput.value = val; 
-        document.getElementById('global-dropdown').style.display = 'none';
-
-        if (type === 'prod') {
-            this.updateInfoDashboard(val); 
-            const row = this.activeInput.closest('.multi-row'); 
-            const history = this.data.find(t => t && t.product === val);
-
-            if (history) {
-                const catInput = row.querySelector('[name="cat"]'); 
-                if (catInput) catInput.value = history.category || '';
-
-                const unitInput = row.querySelector('[name="unit"]'); 
-                if (unitInput && !unitInput.value) { 
-                    unitInput.value = history.unit || 'ชิ้น'; 
-                }
-
-                const currentType = document.getElementById('multi-type').value; 
-                const priceInput = row.querySelector('[name="price"]');
-                const lastRecord = this.data.filter(t => t && t.product === val && t.type === currentType).sort((a, b) => {
-                    const timeA = a.date ? new Date(a.date).getTime() : 0;
-                    const timeB = b.date ? new Date(b.date).getTime() : 0;
-                    return timeB - timeA;
-                })[0];
-
-                if (lastRecord && priceInput) { 
-                    priceInput.value = lastRecord.price; 
-                    this.calcMultiTotal(); 
-                }
-            }
-        }
-        this.activeInput = null;
-    },
-
-    addMultiRow: function() {
-        const tbody = document.getElementById('multi-items-body'); 
-        const rowIdx = tbody.children.length + 1; 
-        const rowId = Date.now() + Math.random(); 
+        const currentType = document.getElementById('multi-type') ? document.getElementById('multi-type').value : 'ซื้อ';
+        const meta = productName ? this.getProductMeta(productName, currentType) : { category: 'อื่นๆ', unit: 'กก.', price: '' };
+        const rowIdx = tbody.children.length + 1;
         const div = document.createElement('div');
 
-        div.className = "multi-row relative bg-white p-3 md:p-1 border border-slate-200 md:border-b md:border-x-0 md:border-t-0 rounded-xl md:rounded-none mb-3 md:mb-0 shadow-sm md:shadow-none transition-all";
+        div.className = "multi-row relative bg-white p-2.5 md:px-3 md:py-1.5 border border-slate-200 md:border-b md:border-x-0 md:border-t-0 rounded-xl md:rounded-none shadow-sm md:shadow-none hover:bg-indigo-50/30 transition-all";
         div.innerHTML = `
-            <div class="flex justify-between md:hidden mb-2 pb-2 border-b border-slate-100">
-                <span class="text-xs font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded">รายการที่ ${rowIdx}</span>
-                <button onclick="this.closest('.multi-row').remove();app.calcMultiTotal()" class="text-white bg-rose-500 w-6 h-6 flex items-center justify-center rounded-full shadow"><i class="fa-solid fa-times"></i></button>
+            <div class="flex justify-between items-center md:hidden mb-2 pb-1.5 border-b border-slate-100">
+                <span class="text-xs font-bold text-slate-600 row-num">#${rowIdx}</span>
+                <span class="text-[11px] text-slate-400">${meta.category}</span>
+                <button type="button" onclick="app.removeMultiRow(this)" class="text-white bg-rose-500 w-6 h-6 flex items-center justify-center rounded-full shadow"><i class="fa-solid fa-times text-xs"></i></button>
             </div>
             <div class="grid grid-cols-3 md:flex md:flex-row md:items-center gap-2 md:gap-0">
-                <div class="hidden md:block w-8 text-center text-slate-400 text-[10px]">${rowIdx}</div>
-                <div class="col-span-3 md:flex-1 md:px-1 relative"><label class="md:hidden text-[10px] text-slate-400 font-bold ml-1">ชื่อสินค้า</label>${this.createInputHTML('prod', rowId)}</div>
-                <div class="col-span-3 md:w-40 md:px-1"><label class="md:hidden text-[10px] text-slate-400 font-bold ml-1">หมวดหมู่</label>${this.createInputHTML('cat', rowId)}</div>
-                <div class="col-span-1 md:w-20 md:px-1"><label class="md:hidden text-[10px] text-slate-400 font-bold ml-1">ราคา</label><input type="number" inputmode="decimal" name="price" class="modal-input w-full border border-slate-300 rounded-lg md:rounded text-right outline-none focus:ring-2 focus:ring-indigo-500 transition" step="0.01" oninput="app.calcMultiTotal()" onclick="this.select()"></div>
-                <div class="col-span-1 md:w-20 md:px-1"><label class="md:hidden text-[10px] text-slate-400 font-bold ml-1">จำนวน</label><input type="number" inputmode="decimal" name="qty" class="modal-input w-full border border-slate-300 rounded-lg md:rounded text-right outline-none focus:ring-2 focus:ring-indigo-500 transition" step="0.01" oninput="app.calcMultiTotal()" onclick="this.select()"></div>
-                <div class="col-span-1 md:w-16 md:px-1"><label class="md:hidden text-[10px] text-slate-400 font-bold ml-1">หน่วย</label><input type="text" name="unit" class="modal-input w-full border border-slate-300 rounded-lg md:rounded text-center outline-none focus:ring-2 focus:ring-indigo-500 transition" placeholder="หน่วย" onclick="this.select()"></div>
-                <div class="col-span-3 md:w-24 md:px-2 text-right bg-indigo-50 md:bg-transparent p-2 md:p-0 rounded-lg flex flex-row md:flex-col justify-between md:justify-center items-center mt-1 md:mt-0"><span class="md:hidden text-xs text-indigo-400 font-bold">รวมรายการนี้:</span><span class="font-bold text-indigo-600 md:text-slate-700 row-total text-base md:text-sm block">0</span></div>
-                <div class="hidden md:block w-8 text-center"><button onclick="this.closest('.multi-row').remove();app.calcMultiTotal()" class="text-slate-300 hover:text-rose-500 p-1 rounded-full hover:bg-rose-50 transition"><i class="fa-solid fa-trash"></i></button></div>
+                <div class="hidden md:block w-8 text-center text-slate-400 text-xs font-bold row-num">${rowIdx}</div>
+                <div class="col-span-3 md:flex-1 md:px-2">
+                    <input type="text" name="prod" value="${productName.replace(/"/g, '"')}" class="modal-input w-full border border-slate-200 rounded-lg font-bold text-slate-800 bg-slate-50/70 focus:bg-white outline-none focus:ring-2 focus:ring-indigo-500" placeholder="ชื่อสินค้า" onfocus="app.updateInfoDashboard(this.value)">
+                    <input type="hidden" name="cat" value="${meta.category.replace(/"/g, '"')}">
+                    <div class="hidden md:block text-[10px] text-slate-400 mt-0.5 pl-1">${meta.category}</div>
+                </div>
+                <div class="col-span-1 md:w-24 md:px-1">
+                    <label class="md:hidden text-[10px] text-slate-400 font-bold ml-1">ราคา</label>
+                    <input type="number" inputmode="decimal" name="price" value="${meta.price}" class="modal-input w-full border border-slate-300 rounded-lg text-right outline-none focus:ring-2 focus:ring-indigo-500" step="0.01" oninput="app.calcMultiTotal()" onclick="this.select()">
+                </div>
+                <div class="col-span-1 md:w-24 md:px-1">
+                    <label class="md:hidden text-[10px] text-slate-400 font-bold ml-1">จำนวน</label>
+                    <input type="number" inputmode="decimal" name="qty" class="modal-input w-full border-2 border-indigo-300 bg-indigo-50/40 rounded-lg text-right font-bold text-indigo-700 outline-none focus:ring-2 focus:ring-indigo-500" step="0.01" placeholder="0" oninput="app.calcMultiTotal()" onclick="this.select()">
+                </div>
+                <div class="col-span-1 md:w-16 md:px-1">
+                    <label class="md:hidden text-[10px] text-slate-400 font-bold ml-1">หน่วย</label>
+                    <input type="text" name="unit" value="${meta.unit.replace(/"/g, '"')}" class="modal-input w-full border border-slate-300 rounded-lg text-center outline-none focus:ring-2 focus:ring-indigo-500" placeholder="หน่วย" onclick="this.select()">
+                </div>
+                <div class="col-span-3 md:w-24 md:px-2 text-right bg-indigo-50 md:bg-transparent p-1.5 md:p-0 rounded-lg flex flex-row md:flex-col justify-between md:justify-center items-center">
+                    <span class="md:hidden text-xs text-indigo-400 font-bold">รวม:</span>
+                    <span class="font-bold text-indigo-600 md:text-slate-800 row-total text-base md:text-sm block">0</span>
+                </div>
+                <div class="hidden md:block w-8 text-center">
+                    <button type="button" onclick="app.removeMultiRow(this)" class="text-slate-300 hover:text-rose-500 p-1.5 rounded-lg hover:bg-rose-50 transition"><i class="fa-solid fa-trash"></i></button>
+                </div>
             </div>
         `;
         tbody.appendChild(div);
+        this.calcMultiTotal();
+        return div;
+    },
+
+    removeMultiRow: function(btn) {
+        const row = btn.closest('.multi-row');
+        if (row) row.remove();
+        const rows = document.querySelectorAll('.multi-row');
+        rows.forEach((r, idx) => {
+            r.querySelectorAll('.row-num').forEach(el => {
+                el.textContent = el.classList.contains('md:block') ? (idx + 1) : `#${idx + 1}`;
+            });
+        });
+        const emptyState = document.getElementById('multi-empty-state');
+        if (emptyState && rows.length === 0) emptyState.classList.remove('hidden');
+        this.calcMultiTotal();
     },
 
     calcMultiTotal: function() {
         let grandTotal = 0;
+        const rows = document.querySelectorAll('.multi-row');
 
-        document.querySelectorAll('.multi-row').forEach(row => {
-            const p = parseFloat(row.querySelector('[name="price"]').value) || 0; 
-            const q = parseFloat(row.querySelector('[name="qty"]').value) || 0; 
-            const total = Math.round(p * q); 
-            row.querySelector('.row-total').textContent = total.toLocaleString(); 
+        rows.forEach(row => {
+            const p = parseFloat(row.querySelector('[name="price"]').value) || 0;
+            const q = parseFloat(row.querySelector('[name="qty"]').value) || 0;
+            const total = Math.round(p * q);
+            row.querySelector('.row-total').textContent = total.toLocaleString();
             grandTotal += total;
         });
 
-        const totalDisplay = document.getElementById('multi-grand-total'); 
-        if (totalDisplay) { 
-            totalDisplay.textContent = grandTotal.toLocaleString(); 
-        }
+        const totalDisplay = document.getElementById('multi-grand-total');
+        if (totalDisplay) totalDisplay.textContent = grandTotal.toLocaleString();
+
+        const countDisplay = document.getElementById('multi-item-count');
+        if (countDisplay) countDisplay.textContent = rows.length;
     },
 
     updateInfoDashboard: function(productName) {
-        const nameEl = document.getElementById('info-name'); 
-        const stockEl = document.getElementById('info-stock'); 
-        const buyEl = document.getElementById('info-buy'); 
+        const nameEl = document.getElementById('info-name');
+        const stockEl = document.getElementById('info-stock');
+        const buyEl = document.getElementById('info-buy');
         const sellEl = document.getElementById('info-sell');
 
         if (!productName) {
-            if (nameEl) nameEl.textContent = 'ยังไม่ได้เลือกสินค้า'; 
-            if (stockEl) stockEl.textContent = '-'; 
-            if (buyEl) buyEl.textContent = '-'; 
-            if (sellEl) sellEl.textContent = '-'; 
+            if (nameEl) nameEl.textContent = 'ยังไม่ได้เลือกสินค้า';
+            if (stockEl) stockEl.textContent = '-';
+            if (buyEl) buyEl.textContent = '-';
+            if (sellEl) sellEl.textContent = '-';
             return;
         }
 
@@ -977,7 +1583,7 @@ const app = {
             if (timeA !== timeB) return timeB - timeA;
             return Number(b.id) - Number(a.id);
         });
-        const buy = history.find(t => t.type === 'ซื้อ'); 
+        const buy = history.find(t => t.type === 'ซื้อ');
         const sell = history.find(t => t.type === 'ขาย');
         const stock = history.reduce((acc, t) => t.type === 'ซื้อ' ? acc + (t.quantity || 0) : acc - (t.quantity || 0), 0);
 
@@ -989,8 +1595,8 @@ const app = {
     saveMultiItems: async function(printRequested = false) {
         if (this.isSaving) return;
 
-        const dateVal = document.getElementById('multi-date').value; 
-        const type = document.getElementById('multi-type').value; 
+        const dateVal = document.getElementById('multi-date').value;
+        const type = document.getElementById('multi-type').value;
         const itemsToInsert = [];
         const itemsForReceipt = [];
 
@@ -1002,23 +1608,23 @@ const app = {
         let grandTotal = 0;
 
         document.querySelectorAll('.multi-row').forEach(row => {
-            const cat = row.querySelector('[name="cat"]').value.trim(); 
-            const prod = row.querySelector('[name="prod"]').value.trim(); 
-            const price = parseFloat(row.querySelector('[name="price"]').value); 
-            const qty = parseFloat(row.querySelector('[name="qty"]').value); 
-            const unitInput = row.querySelector('[name="unit"]'); 
+            const cat = row.querySelector('[name="cat"]').value.trim();
+            const prod = row.querySelector('[name="prod"]').value.trim();
+            const price = parseFloat(row.querySelector('[name="price"]').value);
+            const qty = parseFloat(row.querySelector('[name="qty"]').value);
+            const unitInput = row.querySelector('[name="unit"]');
             const unit = unitInput && unitInput.value.trim() ? unitInput.value.trim() : 'ชิ้น';
 
-            if (cat && prod && !isNaN(price) && !isNaN(qty)) { 
+            if (cat && prod && !isNaN(price) && !isNaN(qty)) {
                 const total = Math.round(price * qty);
                 grandTotal += total;
-                itemsToInsert.push({ 
+                itemsToInsert.push({
                     date: isoDate,
-                    category: cat, 
+                    category: cat,
                     type: type,
-                    product: prod, 
-                    price: price, 
-                    quantity: qty, 
+                    product: prod,
+                    price: price,
+                    quantity: qty,
                     unit: unit,
                     total: total
                 });
@@ -1033,8 +1639,8 @@ const app = {
             }
         });
 
-        if (itemsToInsert.length === 0) { 
-            return Swal.fire('ข้อมูลไม่ครบ', 'กรุณากรอกข้อมูลให้ครบอย่างน้อย 1 รายการ', 'warning'); 
+        if (itemsToInsert.length === 0) {
+            return Swal.fire('ข้อมูลไม่ครบ', 'กรุณากรอกข้อมูลให้ครบอย่างน้อย 1 รายการ', 'warning');
         }
 
         this.isSaving = true;
@@ -1042,7 +1648,10 @@ const app = {
         Swal.fire({ title: loadingText, allowOutsideClick: false, didOpen: () => { Swal.showLoading() } });
 
         try {
-            const { error: txError } = await db.from('transactions').insert(itemsToInsert);
+            const { data: insertedRows, error: txError } = await db
+                .from('transactions')
+                .insert(itemsToInsert)
+                .select();
             if (txError) throw txError;
 
             if (printRequested) {
@@ -1064,15 +1673,32 @@ const app = {
                 if (qError) throw qError;
             }
 
-            Swal.fire({ 
-                title: 'สำเร็จ!', 
-                text: printRequested ? 'ส่งเข้าคิวพริ้นต์เรียบร้อย' : 'บันทึกข้อมูลเรียบร้อย', 
-                icon: 'success', 
-                timer: 1200, 
-                showConfirmButton: false 
+            if (insertedRows && insertedRows.length > 0) {
+                insertedRows.forEach(r => {
+                    const newRow = {
+                        ...r,
+                        id: Number(r.id),
+                        date: new Date(r.date).getTime(),
+                        price: Number(r.price),
+                        quantity: Number(r.quantity),
+                        total: Math.round(Number(r.total) || (Number(r.price) * Number(r.quantity)))
+                    };
+                    if (!this.data.some(t => Number(t.id) === newRow.id)) {
+                        this.data.unshift(newRow);
+                    }
+                });
+                this.saveCache();
+                this.processData();
+            }
+
+            Swal.fire({
+                title: 'สำเร็จ!',
+                text: printRequested ? 'ส่งเข้าคิวพริ้นต์เรียบร้อย' : 'บันทึกข้อมูลเรียบร้อย',
+                icon: 'success',
+                timer: 1000,
+                showConfirmButton: false
             });
             this.closeMultiModal();
-            await this.fetchData(true);
 
         } catch (err) {
             Swal.fire('เกิดข้อผิดพลาด', err.message, 'error');
@@ -1082,10 +1708,10 @@ const app = {
     },
 
     sendToCloudPrint: async function(data) {
-        Swal.fire({ 
-            title: 'กำลังส่งเข้าคิวพริ้นต์...', 
-            allowOutsideClick: false, 
-            didOpen: () => { Swal.showLoading() } 
+        Swal.fire({
+            title: 'กำลังส่งเข้าคิวพริ้นต์...',
+            allowOutsideClick: false,
+            didOpen: () => { Swal.showLoading() }
         });
 
         try {
@@ -1115,8 +1741,8 @@ const app = {
     },
 
     showPrintModal: function(data) {
-        let modal = document.getElementById('native-print-modal'); 
-        if (modal) modal.remove(); 
+        let modal = document.getElementById('native-print-modal');
+        if (modal) modal.remove();
 
         const d = new Date(data.date);
         const dateStr = d.toLocaleDateString('th-TH') + ' ' + d.toLocaleTimeString('th-TH', {hour: '2-digit', minute: '2-digit'});
@@ -1127,14 +1753,14 @@ const app = {
             <div class="flex justify-between text-xs py-1 border-b border-dashed border-slate-200">
                 <div>
                     <div class="font-bold text-slate-700">${item.product}</div>
-                    <div class="text-[11px] text-slate-400">${item.quantity} ${item.unit} x ${Number(item.price).toLocaleString()}</div>
+                    <div class="text-[11px] text-slate-400">${Number(item.quantity).toLocaleString()} ${item.unit} x ${Number(item.price).toLocaleString()}</div>
                 </div>
                 <div class="font-bold text-slate-700 self-end">${itemTotal.toLocaleString()} ฿</div>
             </div>
         `}).join('');
 
-        modal = document.createElement('div'); 
-        modal.id = 'native-print-modal'; 
+        modal = document.createElement('div');
+        modal.id = 'native-print-modal';
         modal.className = 'fixed inset-0 bg-slate-900/80 z-[9999] flex items-center justify-center p-4 backdrop-blur-sm transition-opacity';
 
         modal.innerHTML = `
@@ -1170,14 +1796,14 @@ const app = {
             </div>
         `;
         document.body.appendChild(modal);
-        app.lastReceiptData = data; 
+        app.lastReceiptData = data;
     },
 
     printWebBluetoothCanvas: async function(data) {
         try {
-            if (!navigator.bluetooth) { 
-                alert("เบราว์เซอร์นี้ไม่รองรับการพิมพ์ผ่าน Bluetooth\n\n- หากใช้ PC: ต้องเปิดใช้งาน Bluetooth ในเครื่องและตั้งค่าจับคู่อุปกรณ์\n- หากใช้ มือถือ: ต้องใช้เบราว์เซอร์ Chrome และเปิด GPS ตำแหน่งที่ตั้ง"); 
-                return; 
+            if (!navigator.bluetooth) {
+                alert("เบราว์เซอร์นี้ไม่รองรับการพิมพ์ผ่าน Bluetooth\n\n- หากใช้ PC: ต้องเปิดใช้งาน Bluetooth ในเครื่องและตั้งค่าจับคู่อุปกรณ์\n- หากใช้ มือถือ: ต้องใช้เบราว์เซอร์ Chrome และเปิด GPS ตำแหน่งที่ตั้ง");
+                return;
             }
 
             const device = await navigator.bluetooth.requestDevice({
@@ -1185,153 +1811,153 @@ const app = {
                 optionalServices: [ '000018f0-0000-1000-8000-00805f9b34fb', '49535343-fe7d-4ae5-8fa9-9fafd205e455', 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '0000180a-0000-1000-8000-00805f9b34fb', '0000ff00-0000-1000-8000-00805f9b34fb', '0000fee7-0000-1000-8000-00805f9b34fb' ]
             });
 
-            const printModal = document.getElementById('native-print-modal'); 
+            const printModal = document.getElementById('native-print-modal');
             if (printModal) printModal.classList.add('hidden');
 
             Swal.fire({ title: 'กำลังเตรียมบิล...', text: 'ห้ามปิดหน้าจอ', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
-            const server = await device.gatt.connect(); 
-            const services = await server.getPrimaryServices(); 
+            const server = await device.gatt.connect();
+            const services = await server.getPrimaryServices();
             let printCharacteristic = null;
 
-            for (let service of services) { 
-                const characteristics = await service.getCharacteristics(); 
-                for (let char of characteristics) { 
-                    if (char.properties.writeWithoutResponse || char.properties.write) { 
-                        printCharacteristic = char; 
-                        break; 
-                    } 
-                } 
-                if (printCharacteristic) break; 
+            for (let service of services) {
+                const characteristics = await service.getCharacteristics();
+                for (let char of characteristics) {
+                    if (char.properties.writeWithoutResponse || char.properties.write) {
+                        printCharacteristic = char;
+                        break;
+                    }
+                }
+                if (printCharacteristic) break;
             }
 
             if (!printCharacteristic) throw new Error('ไม่สามารถคุยกับเครื่องปริ้นท์ได้');
 
-            const canvas = document.createElement('canvas'); 
-            const ctx = canvas.getContext('2d'); 
-            const width = 384; 
-            canvas.width = width; 
-            let currentY = 30; 
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            const width = 384;
+            canvas.width = width;
+            let currentY = 30;
             canvas.height = 360 + (data.items.length * 60);
 
-            ctx.fillStyle = 'white'; 
-            ctx.fillRect(0, 0, canvas.width, canvas.height); 
-            ctx.fillStyle = 'black'; 
+            ctx.fillStyle = 'white';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = 'black';
             ctx.textBaseline = 'top';
 
-            ctx.font = 'bold 26px "Sarabun", sans-serif'; 
-            ctx.textAlign = 'center'; 
-            ctx.fillText("ร้าน บ้านนาค้าของเก่า", width / 2, currentY); 
+            ctx.font = 'bold 26px "Sarabun", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText("ร้าน บ้านนาค้าของเก่า", width / 2, currentY);
             currentY += 35;
 
-            ctx.font = '22px "Sarabun", sans-serif'; 
-            ctx.fillText("โทร : 082-447-8795", width / 2, currentY); 
+            ctx.font = '22px "Sarabun", sans-serif';
+            ctx.fillText("โทร : 082-447-8795", width / 2, currentY);
             currentY += 40;
 
-            ctx.textAlign = 'left'; 
-            ctx.fillText("---------------------------------------", 0, currentY); 
+            ctx.textAlign = 'left';
+            ctx.fillText("---------------------------------------", 0, currentY);
             currentY += 25;
 
-            ctx.fillText("เลขที่: " + data.receiptNumber, 10, currentY); 
+            ctx.fillText("เลขที่: " + data.receiptNumber, 10, currentY);
             currentY += 30;
 
-            const d = new Date(data.date); 
-            ctx.fillText("วันที่: " + d.toLocaleDateString('th-TH') + ' ' + d.toLocaleTimeString('th-TH', {hour: '2-digit', minute: '2-digit'}), 10, currentY); 
+            const d = new Date(data.date);
+            ctx.fillText("วันที่: " + d.toLocaleDateString('th-TH') + ' ' + d.toLocaleTimeString('th-TH', {hour: '2-digit', minute: '2-digit'}), 10, currentY);
             currentY += 30;
 
-            ctx.fillText("ประเภท: " + data.type, 10, currentY); 
-            currentY += 30; 
+            ctx.fillText("ประเภท: " + data.type, 10, currentY);
+            currentY += 30;
 
-            ctx.fillText("---------------------------------------", 0, currentY); 
+            ctx.fillText("---------------------------------------", 0, currentY);
             currentY += 25;
 
             ctx.font = 'bold 22px "Sarabun", sans-serif';
             data.items.forEach(item => {
                 const itemTotal = Math.round(item.total !== undefined ? Number(item.total) : (item.price * item.quantity));
-                ctx.textAlign = 'left'; 
-                ctx.fillText(item.product, 10, currentY); 
+                ctx.textAlign = 'left';
+                ctx.fillText(item.product, 10, currentY);
                 currentY += 30;
 
-                ctx.font = '22px "Sarabun", sans-serif'; 
-                ctx.fillText(`  ${item.quantity} ${item.unit} x ${item.price.toLocaleString()}`, 10, currentY);
+                ctx.font = '22px "Sarabun", sans-serif';
+                ctx.fillText(`  ${Number(item.quantity).toLocaleString()} ${item.unit} x ${item.price.toLocaleString()}`, 10, currentY);
 
-                ctx.textAlign = 'right'; 
+                ctx.textAlign = 'right';
                 ctx.fillText(itemTotal.toLocaleString(), width - 10, currentY);
-                currentY += 30; 
+                currentY += 30;
 
                 ctx.font = 'bold 22px "Sarabun", sans-serif';
             });
 
-            ctx.textAlign = 'left'; 
-            ctx.fillText("---------------------------------------", 0, currentY); 
+            ctx.textAlign = 'left';
+            ctx.fillText("---------------------------------------", 0, currentY);
             currentY += 25;
 
-            ctx.font = 'bold 26px "Sarabun", sans-serif'; 
+            ctx.font = 'bold 26px "Sarabun", sans-serif';
             ctx.fillText("ยอดรวมทั้งสิ้น", 10, currentY);
 
-            ctx.textAlign = 'right'; 
-            ctx.fillText(Math.round(Number(data.total)).toLocaleString() + " ฿", width - 10, currentY); 
+            ctx.textAlign = 'right';
+            ctx.fillText(Math.round(Number(data.total)).toLocaleString() + " ฿", width - 10, currentY);
             currentY += 40;
 
-            ctx.textAlign = 'left'; 
-            ctx.font = '22px "Sarabun", sans-serif'; 
-            ctx.fillText("---------------------------------------", 0, currentY); 
+            ctx.textAlign = 'left';
+            ctx.font = '22px "Sarabun", sans-serif';
+            ctx.fillText("---------------------------------------", 0, currentY);
             currentY += 30;
 
-            ctx.textAlign = 'center'; 
+            ctx.textAlign = 'center';
             ctx.fillText("ขอบคุณที่ใช้บริการ", width / 2, currentY);
 
             Swal.fire({ title: 'กำลังส่งไปพิมพ์...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
-            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height); 
-            const pixels = imgData.data; 
-            const widthBytes = Math.ceil(canvas.width / 8); 
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const pixels = imgData.data;
+            const widthBytes = Math.ceil(canvas.width / 8);
             const heightDots = canvas.height;
             let bytes = [0x1B, 0x40, 0x1D, 0x76, 0x30, 0x00, widthBytes % 256, Math.floor(widthBytes / 256), heightDots % 256, Math.floor(heightDots / 256)];
 
             for (let y = 0; y < heightDots; y++) {
                 for (let xByte = 0; xByte < widthBytes; xByte++) {
                     let byte = 0;
-                    for (let bit = 0; bit < 8; bit++) { 
-                        let x = xByte * 8 + bit; 
-                        if (x < canvas.width && pixels[(y * canvas.width + x) * 4] < 128) { 
-                            byte |= (1 << (7 - bit)); 
-                        } 
+                    for (let bit = 0; bit < 8; bit++) {
+                        let x = xByte * 8 + bit;
+                        if (x < canvas.width && pixels[(y * canvas.width + x) * 4] < 128) {
+                            byte |= (1 << (7 - bit));
+                        }
                     }
                     bytes.push(byte);
                 }
             }
 
             bytes.push(0x0A, 0x0A, 0x0A);
-            let payload = new Uint8Array(bytes); 
-            let chunkSize = 120; 
+            let payload = new Uint8Array(bytes);
+            let chunkSize = 120;
 
-            for (let i = 0; i < payload.length; i += chunkSize) { 
-                let chunk = payload.slice(i, i + chunkSize); 
-                if (printCharacteristic.properties.writeWithoutResponse) { 
-                    await printCharacteristic.writeValueWithoutResponse(chunk); 
-                } else { 
-                    await printCharacteristic.writeValue(chunk); 
-                } 
-                await new Promise(r => setTimeout(r, 10)); 
+            for (let i = 0; i < payload.length; i += chunkSize) {
+                let chunk = payload.slice(i, i + chunkSize);
+                if (printCharacteristic.properties.writeWithoutResponse) {
+                    await printCharacteristic.writeValueWithoutResponse(chunk);
+                } else {
+                    await printCharacteristic.writeValue(chunk);
+                }
+                await new Promise(r => setTimeout(r, 10));
             }
 
-            setTimeout(() => { 
-                if (device.gatt.connected) device.gatt.disconnect(); 
-                Swal.fire('พิมพ์สำเร็จ!', '', 'success'); 
+            setTimeout(() => {
+                if (device.gatt.connected) device.gatt.disconnect();
+                Swal.fire('พิมพ์สำเร็จ!', '', 'success');
             }, 1000);
         } catch (err) {
-            console.error(err); 
+            console.error(err);
             Swal.close();
-            if (err.name === 'NotFoundError') { 
-                return; 
-            } else if (err.name === 'SecurityError') { 
-                alert('บลูทูธถูกบล็อก! กรุณาอนุญาตสิทธิ์ในเบราว์เซอร์\n(บนมือถือต้องเปิด GPS ด้วยครับ)'); 
-            } else { 
-                alert('ข้อผิดพลาด:\n' + err.message); 
+            if (err.name === 'NotFoundError') {
+                return;
+            } else if (err.name === 'SecurityError') {
+                alert('บลูทูธถูกบล็อก! กรุณาอนุญาตสิทธิ์ในเบราว์เซอร์\n(บนมือถือต้องเปิด GPS ด้วยครับ)');
+            } else {
+                alert('ข้อผิดพลาด:\n' + err.message);
             }
 
-            const printModal = document.getElementById('native-print-modal'); 
+            const printModal = document.getElementById('native-print-modal');
             if (printModal) printModal.classList.remove('hidden');
         }
     },
@@ -1341,40 +1967,40 @@ const app = {
         if (itemsToPrint.length === 0) return;
 
         let grandTotal = 0;
-        const formattedItems = itemsToPrint.map(item => { 
+        const formattedItems = itemsToPrint.map(item => {
             const lineTotal = Math.round(item.price * item.quantity);
-            grandTotal += lineTotal; 
-            return { 
-                category: item.category, 
-                product: item.product, 
-                price: item.price, 
-                quantity: item.quantity, 
+            grandTotal += lineTotal;
+            return {
+                category: item.category,
+                product: item.product,
+                price: item.price,
+                quantity: item.quantity,
                 unit: item.unit,
-                total: lineTotal 
-            }; 
+                total: lineTotal
+            };
         });
 
         const d = new Date(timestamp);
         const receiptNum = "REC" + d.getFullYear().toString().slice(-2) + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
 
         this.lastReceiptData = { date: timestamp, type: type, items: formattedItems, total: grandTotal, receiptNumber: receiptNum };
-        this.showPrintModal(this.lastReceiptData); 
+        this.showPrintModal(this.lastReceiptData);
     },
 
     openEditModal: function(id) {
-        const item = this.data.find(t => t && Number(t.id) === Number(id)); 
+        const item = this.data.find(t => t && Number(t.id) === Number(id));
         if (!item) return;
 
-        document.getElementById('edit-id').value = item.id; 
+        document.getElementById('edit-id').value = item.id;
         const d = new Date(item.date);
         if (!isNaN(d.getTime())) {
             document.getElementById('edit-date').value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
         }
-        document.getElementById('edit-type').value = item.type; 
-        document.getElementById('edit-category').value = item.category; 
-        document.getElementById('edit-product').value = item.product; 
-        document.getElementById('edit-price').value = item.price; 
-        document.getElementById('edit-qty').value = item.quantity; 
+        document.getElementById('edit-type').value = item.type;
+        document.getElementById('edit-category').value = item.category;
+        document.getElementById('edit-product').value = item.product;
+        document.getElementById('edit-price').value = item.price;
+        document.getElementById('edit-qty').value = item.quantity;
         document.getElementById('edit-unit').value = item.unit;
 
         document.getElementById('modal-edit').classList.remove('hidden');
@@ -1414,31 +2040,53 @@ const app = {
         Swal.showLoading();
 
         try {
-            const { error } = await db.from('transactions').update(payload).eq('id', id);
+            const { data: updatedRows, error } = await db
+                .from('transactions')
+                .update(payload)
+                .eq('id', id)
+                .select();
             if (error) throw error;
+
+            if (updatedRows && updatedRows.length > 0) {
+                const r = updatedRows[0];
+                const updatedRow = {
+                    ...r,
+                    id: Number(r.id),
+                    date: new Date(r.date).getTime(),
+                    price: Number(r.price),
+                    quantity: Number(r.quantity),
+                    total: Math.round(Number(r.total) || (Number(r.price) * Number(r.quantity)))
+                };
+                const idx = this.data.findIndex(t => Number(t.id) === updatedRow.id);
+                if (idx !== -1) this.data[idx] = updatedRow;
+                this.saveCache();
+                this.processData();
+            }
 
             Swal.fire({ title: 'สำเร็จ', text: 'แก้ไขเรียบร้อย', icon: 'success', timer: 1000, showConfirmButton: false });
             document.getElementById('modal-edit').classList.add('hidden');
-            await this.fetchData(true);
         } catch (err) {
             Swal.fire('Error', err.message, 'error');
         }
     },
 
     deleteItem: function(id) {
-        Swal.fire({ 
-            title: 'ยืนยันลบ?', 
-            icon: 'warning', 
-            showCancelButton: true, 
-            confirmButtonColor: '#f43f5e' 
+        Swal.fire({
+            title: 'ยืนยันลบ?',
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonColor: '#f43f5e'
         }).then(async (r) => {
-            if (r.isConfirmed) { 
+            if (r.isConfirmed) {
                 try {
                     const { error } = await db.from('transactions').delete().eq('id', Number(id));
                     if (error) throw error;
 
+                    this.data = this.data.filter(t => Number(t.id) !== Number(id));
+                    this.saveCache();
+                    this.processData();
+
                     Swal.fire({ title: 'ลบแล้ว', icon: 'success', timer: 1000, showConfirmButton: false });
-                    await this.fetchData(true);
                 } catch (err) {
                     Swal.fire('Error', err.message, 'error');
                 }
@@ -1447,7 +2095,7 @@ const app = {
     },
 
     renderStock: function() {
-        const inv = {}; 
+        const inv = {};
         const stockSearch = document.getElementById('stock-search-input') ? document.getElementById('stock-search-input').value.toLowerCase() : '';
 
         [...this.data].filter(t => t).sort((a, b) => {
@@ -1457,24 +2105,24 @@ const app = {
             return Number(a.id) - Number(b.id);
         }).forEach(t => {
             const k = t.category + '-' + t.product;
-            if (!inv[k]) { 
-                inv[k] = { n: t.product, c: t.category, q: 0, u: t.unit, lastBuy: '-', lastSell: '-' }; 
+            if (!inv[k]) {
+                inv[k] = { n: t.product, c: t.category, q: 0, u: t.unit, lastBuy: '-', lastSell: '-' };
             }
 
-            if (t.type === 'ซื้อ') { 
-                inv[k].q += (t.quantity || 0); 
-                inv[k].lastBuy = t.price; 
-            } else { 
-                inv[k].q -= (t.quantity || 0); 
-                inv[k].lastSell = t.price; 
+            if (t.type === 'ซื้อ') {
+                inv[k].q += (t.quantity || 0);
+                inv[k].lastBuy = t.price;
+            } else {
+                inv[k].q -= (t.quantity || 0);
+                inv[k].lastSell = t.price;
             }
 
-            inv[k].q = Math.round(inv[k].q * 100) / 100; 
+            inv[k].q = Math.round(inv[k].q * 100) / 100;
             inv[k].u = t.unit;
         });
 
-        const div = document.getElementById('stock-cards'); 
-        if (!div) return; 
+        const div = document.getElementById('stock-cards');
+        if (!div) return;
         div.innerHTML = '';
 
         Object.values(inv).forEach(i => {
@@ -1516,18 +2164,18 @@ const app = {
     },
 
     setupListeners: function() {
-        const searchInput = document.getElementById('search-input'); 
-        if (searchInput) { 
-            searchInput.addEventListener('input', () => this.applyFilters()); 
+        const searchInput = document.getElementById('search-input');
+        if (searchInput) {
+            searchInput.addEventListener('input', () => this.applyFilters());
         }
 
-        const rowsSelect = document.getElementById('rows-per-page'); 
-        if (rowsSelect) { 
-            rowsSelect.addEventListener('change', (e) => { 
-                this.rowsPerPage = parseInt(e.target.value); 
-                this.currentPage = 1; 
-                this.renderTable(); 
-            }); 
+        const rowsSelect = document.getElementById('rows-per-page');
+        if (rowsSelect) {
+            rowsSelect.addEventListener('change', (e) => {
+                this.rowsPerPage = parseInt(e.target.value);
+                this.currentPage = 1;
+                this.renderTable();
+            });
         }
     }
 };
